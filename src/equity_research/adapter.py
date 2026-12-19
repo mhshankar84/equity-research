@@ -105,7 +105,7 @@ def _frame(
     return pd.concat({ticker: frame})
 
 
-def income_frame(series: FinancialSeries) -> pd.DataFrame:
+def income_frame(series: FinancialSeries, *, ticker: str | None = None) -> pd.DataFrame:
     """Income statement for FinanceToolkit's ``income=`` argument.
 
     The weighted-average share row is appended here rather than kept in its own
@@ -113,7 +113,8 @@ def income_frame(series: FinancialSeries) -> pd.DataFrame:
     off the income statement. Without it, every per-share output and the reverse
     DCF have no denominator.
     """
-    frame = _frame(series.periods, INCOME_ITEMS, ticker=series.ticker)
+    label = ticker or series.ticker
+    frame = _frame(series.periods, INCOME_ITEMS, ticker=label)
     shares = _share_row(series)
     if shares is None:
         return frame
@@ -125,12 +126,12 @@ def income_frame(series: FinancialSeries) -> pd.DataFrame:
     # frame with a Series whose index has a different name mixes str and Timestamp
     # labels, and FinanceToolkit then cannot order the columns.
     body = frame.droplevel(0)
-    rows = {label: list(body.loc[label]) for label in body.index}
+    rows = {name: list(body.loc[name]) for name in body.index}
     rows[SHARES_LABEL] = list(shares)
     combined = pd.DataFrame(rows, index=body.columns).T
     combined.index.name = "line_item"
     combined.columns.name = "period"
-    return pd.concat({series.ticker: combined})
+    return pd.concat({label: combined})
 
 
 def _share_row(series: FinancialSeries) -> pd.Series | None:
@@ -152,28 +153,39 @@ def _share_row(series: FinancialSeries) -> pd.Series | None:
                      name=SHARES_LABEL)
 
 
-def balance_frame(series: FinancialSeries) -> pd.DataFrame:
+def balance_frame(series: FinancialSeries, *, ticker: str | None = None) -> pd.DataFrame:
     """Balance sheet for FinanceToolkit's ``balance=`` argument."""
-    return _frame(series.periods, BALANCE_ITEMS, ticker=series.ticker)
+    return _frame(series.periods, BALANCE_ITEMS, ticker=ticker or series.ticker)
 
 
-def cash_frame(series: FinancialSeries) -> pd.DataFrame:
+def cash_frame(series: FinancialSeries, *, ticker: str | None = None) -> pd.DataFrame:
     """Cash flow statement for FinanceToolkit's ``cash=`` argument."""
-    return _frame(series.periods, CASH_ITEMS, ticker=series.ticker)
+    return _frame(series.periods, CASH_ITEMS, ticker=ticker or series.ticker)
 
 
 
-def statement_frames(series: FinancialSeries) -> dict[str, pd.DataFrame]:
+def statement_frames(
+    series: FinancialSeries, *, ticker: str | None = None
+) -> dict[str, pd.DataFrame]:
     """Every frame FinanceToolkit accepts, keyed by its keyword argument name.
 
     Only ``income``, ``balance`` and ``cash`` exist as arguments - there is no
     ``statistics=``. Blank frames are omitted, so a series with no cash-flow data
     does not pass ``cash=`` at all rather than passing an empty frame.
+
+    ``ticker`` overrides the index label. **Pass the same symbol you give
+    ``Toolkit(tickers=[...])``** — a mismatch (``"LUPIN"`` frames against a
+    ``"LUPIN.NS"`` toolkit) makes FinanceToolkit return *empty statements with no
+    warning*, silently discarding every figure. Since prices require the
+    ``.NS`` suffix and our XBRL uses the bare code, this is the normal case rather
+    than an edge case; :func:`equity_research.india.yahoo_symbol` produces the
+    symbol, and passing it here keeps the two in step.
     """
+    label = ticker or series.ticker
     frames = {
-        "income": income_frame(series),
-        "balance": balance_frame(series),
-        "cash": cash_frame(series),
+        "income": income_frame(series, ticker=label),
+        "balance": balance_frame(series, ticker=label),
+        "cash": cash_frame(series, ticker=label),
     }
     return {name: frame for name, frame in frames.items() if not frame.empty}
 
