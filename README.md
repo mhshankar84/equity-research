@@ -239,10 +239,10 @@ Verified by an interactive stdio session: `initialize` → `tools/call` returns
 
 ## Status
 
-All five valuation phases are built, plus peer-relative comparison: sourced
-assumptions, checked construction, regression beta, honest cost-of-debt/tax, live
-source parsers, and industry betas with multiple medians. Both rates come from
-published sources rather than constants:
+**v1 complete.** Six phases built: sourced assumptions, checked construction,
+regression beta, honest cost-of-debt/tax, live source parsers, peer-relative
+comparison, a guarded DCF, bottom-up global betas, and an MCP server exposing five
+tools. Both rates come from published sources rather than constants:
 
 ```
 Rf   5.3735%   CCIL G-Sec 7.2413% less 1.8678% sovereign default spread
@@ -251,6 +251,18 @@ ERP  7.0750%   Damodaran = mature 4.230% + India country risk 2.845%
 
 Refresh them with `fetch_gsec()` and `fetch_erp("India")`, then update
 `assumptions.toml`. The loader warns once assumptions are older than 90 days.
+
+**What is not done**, recorded so it is not mistaken for finished:
+
+- **λ is manual.** Geographic revenue is not in the Integrated Filing XBRL — those
+  carry business segments only, verified across four companies. λ comes from the
+  annual report, entered by hand.
+- **The DCF is unvalidated.** The cost of capital is verified to 0.0000bp against
+  Damodaran, but no per-share DCF output has been checked against an independent
+  valuation. It has only been sanity-checked.
+
+`docs/HANDOFF.md` has the full state, the traps, and where to pick up.
+
 
 ## The CCIL state-loan trap
 

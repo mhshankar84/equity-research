@@ -14,21 +14,21 @@ tools.
 `equity-research` values Indian companies from the exchange's own XBRL, correcting
 the US-centric assumptions in FinanceToolkit. It is not a new valuation engine: the
 maths is FinanceToolkit's (MIT); what is ours is the *data* and the *India
-corrections*.
+corrections*. It also exposes an MCP server so an agent can drive it.
 
 Two repos matter:
 
 | Repo | Role | State |
 |---|---|---|
 | `concall-intelligence` | XBRL parser, signals, ingestion | `3cac0dc`, **pushed**, 656 tests |
-| `equity-research` | Valuation, peers, India adapters | `33472f3`, **pushed**, 106 tests |
+| `equity-research` | Valuation, peers, India adapters, MCP server | `d5604b5`, **pushed**, 186 tests |
 
 `equity-research` depends on `concall-intelligence` **by commit ref**
 (`@9855644`) — option C, no core repo. Bump the pin deliberately.
 
 ---
 
-## 2. Phase status
+## 2. Phase status — all done
 
 | Phase | What | State |
 |---|---|---|
@@ -43,12 +43,21 @@ Order agreed with the user: **A → C → B → D → E → F**. B sits before D
 of capital is locked before `dcf.py` discounts with it. F is last so its schemas
 reflect the final `RiskFree` / `RevenueExposure` / `ValuationUnavailable` types.
 
+**v1 is complete.** λ stays manual by decision (see §8), and the DCF has never been
+validated against an independent per-share number (see §8).
+
+
 ---
 
-## 3. The one bug that mattered (already fixed)
+## 3. The bugs that mattered (all fixed)
 
-**A G-Sec yield is not a risk-free rate.** India's sovereign default risk sits in
-the G-Sec yield *and* in the ERP's country premium. Using both counted it twice.
+Five silent bugs were caught by testing against live data. Each produced a
+*plausible number*, which is why none would have surfaced from code review.
+
+### 3.1 Sovereign risk counted twice (the biggest)
+
+A G-Sec yield carries India's default risk, and the ERP's country premium prices the
+same risk again. Using both double-counted it:
 
 ```
 G-Sec (CCIL 2026-12-18)   7.2413%
@@ -65,49 +74,111 @@ WACC             10.37% -> 8.89%    (-1.48pp)
 float unless `assume_clean=True`, because 5.37% and 7.24% are indistinguishable by
 inspection.
 
+### 3.2 Book equity used as gearing in Hamada
+
+Yahoo's `debtToEquity` divides by *book* equity, catastrophically wrong for a company
+trading far above book:
+
+```
+peer   debtToEquity/100   totalDebt/marketCap
+NVS    1.286              0.172     <- 7.5x overstatement
+GSK    1.296              0.247
+```
+
+Median unlevered beta: **0.226 (book) vs 0.354 (market)** — 57% understated.
+Always use `totalDebt / marketCap`.
+
+### 3.3 Terminal value double-discounted
+
+The first DCF built the perpetuity from the *present value* of the final year and
+discounted again. LUPIN read **Rs 1,769/share instead of 3,096** — 75% low. Caught
+only by a closed-form comparison test.
+
+### 3.4 Cumulative cash flow treated as quarterly
+
+Every period reports `statement_months = 3`, but cash flow is cumulative:
+
+```
+2026-03-31  cfo 75,456cr   (span 12)
+2026-09-30  cfo 29,062cr   (span 6)
+```
+
+Summing the two most recent doubles the truth. `twelve_months()` windows by
+`months_for(field)`, which carries the real span.
+
+### 3.5 A state loan read as the benchmark G-Sec
+
+CCIL's table has two plausible "10-year" rows; the `10Y` label is a Madhya Pradesh
+state loan at 7.92%, 68bp above the 7.24% G-Sec. `parse_ccil` requires both the
+`9Y-10Y` bucket and `GS <year>` in the name, and rejects `SGS`.
+
+
 ---
 
 ## 4. Live LUPIN numbers (verified 2026-12-19)
 
-Run `/tmp/probe_corrected.py` to reproduce. Feeds: XBRL from
-`concall-intelligence`, prices from Yahoo (`LUPIN.NS`), rates from CCIL + Damodaran.
+Reproduce with `.venv/bin/python /tmp/probe_server.py` (calls the MCP tools directly).
+Feeds: XBRL from `concall-intelligence`, prices from Yahoo (`LUPIN.NS`), rates from
+CCIL + Damodaran.
 
 ```
 Risk-free  clean 5.37% (G-Sec 7.24% - default spread 1.87%, ccil, 2026-12-18)
 ERP        7.0754% (Damodaran: mature 4.230% + India country risk 2.845%)
-Beta       0.602 vs ^NSEI (W, n=260, r2=0.109)   <- weak fit, honestly flagged
+Beta       0.602 vs ^NSEI (W, n=260, r2=0.109)   <- weak_fit: true
 Cost debt  7.99% = interest 4,505cr / avg debt 56,371cr (2025-09-30..2026-09-30)
 Tax        effective 25.91%, statutory 25.17%
 Cost eq    9.63% = 5.37% + 0.602 x 7.08%
-WACC       8.89%
+WACC       9.43%   (server, market-cap weights from Yahoo)
 ```
 
-Peer view: P/E 19.41x vs pharma median 43.91x; EV/EBITDA 12.00x vs 27.17x.
+Note the WACC appears as 8.89% in some earlier probe output. That figure came from a
+hand-supplied capital structure; **9.43% is the one the server reports** and is the
+number to quote.
+
+Peer view: P/E **19.41x vs pharma median 43.91x**; EV/EBITDA **12.00x vs 27.17x**.
 LUPIN trades near peers on forward earnings and book, at ~half their trailing and
-EV multiples. Industry beta 0.610 (unlevered 0.512, relevered at D/E 0.26).
+EV multiples.
+
+Bottom-up beta: unlevered median **0.354** from 5 global peers, relevered to
+**0.422** at D/E 0.26. Sector cross-check 0.553 (gap −0.198, warned). Local
+regression 0.602 — the 0.180 spread between local and bottom-up is worth reviewing.
+
+DCF: FCFF **5,491cr** (CFO 75,456cr − capex 20,549cr, both 12-month windows), TTM
+revenue 30,746cr, FCFF margin **17.9%**. The model lands above market at every growth
+assumption tried (Rs 2,586–4,538 vs market 2,285), terminal value 61–72% of total.
 
 ---
 
 ## 5. Repo layout (`equity-research`)
 
 ```
-src/equity_research/
+src/equity_research/                                                3,291 lines
   assumptions.py  249  RiskFree, IndiaAssumptions, TOML+env loading, staleness
-  sources.py      294  CCIL G-Sec + Damodaran ERP parsers (no openpyxl)
+  sources.py      294  CCIL G-Sec + Damodaran ERP parsers (no openpyxl needed)
   adapter.py      191  FinancialSeries -> FinanceToolkit frames
   valuation.py    182  build(): single symbol, fail-loud guards
   capital.py      221  cost_of_debt (TTM, bracketed), tax_profile
-  beta.py         201  regression_beta (r2, n), fetch_prices, Hamada helpers
-  peers.py        281  industry_beta, compare_multiples
-  india.py        143  yahoo_symbol, india_capm, wacc
-tests/           1328  106 offline + 6 network
+  beta.py         217  regression_beta (r2, n, market param), fetch_prices, Hamada
+  peers.py        281  industry_beta, compare_multiples (Indian peers)
+  global_beta.py  257  bottom-up beta from global peers, STATUTORY_TAX, dedup
+  exposure.py      88  RevenueExposure (lambda), from_breakdown()
+  dcf.py          284  twelve_months(), discounted_cash_flow(), business-type guards
+  verification.py 186  parity_check() vs Damodaran Zomato, drift_report()
+  server.py       504  MCP server: five tools, stdout discipline, refusals as data
+  india.py        172  yahoo_symbol, india_capm (exposure-aware), wacc
+  __init__.py     165  66 exports
+tests/           2114  186 offline + 10 network
 ```
 
-Entry point for a new session: read `README.md` (has the traps with evidence),
-then this file, then `assumptions.toml`.
+Entry point for a new session: read `README.md` (traps with evidence), then this
+file, then `assumptions.toml`.
 
-**Tests:** `pytest` runs 106 offline; `pytest -m network` runs 6 live. The split is
-in `pyproject.toml` via `addopts = "-m 'not network'"`.
+**Tests:** `pytest` → 186 passed, 10 deselected. `pytest -m network` → 10 passed.
+Split is in `pyproject.toml` via `addopts = "-m 'not network'"`.
+
+**Dependencies:** pandas, pydantic, fastmcp, mcp, financetoolkit, and
+`concall-intelligence` pinned by git commit. Console script: `equity-mcp`.
+
 
 ---
 
@@ -119,20 +190,27 @@ Each was found by running code against live data, and each has a test.
 |---|---|---|
 | G-Sec used as Rf | +1.87pp cost of equity | `RiskFree` |
 | CCIL row `"10Y"` is a **Madhya Pradesh state loan** (7.92%), not the G-Sec (7.24%) | +68bp on Rf | `parse_ccil` |
-| Ticker mismatch between frames and `Toolkit(tickers=)` | **empty statements, no error** | `valuate._check_statements` |
+| Ticker mismatch between frames and `Toolkit(tickers=)` | **empty statements, no error** | `valuation._check_statements` |
 | `benchmark_ticker` defaults to **SPY**, which returns a *complete* series for NSE | valid-looking beta vs wrong index | `_check_benchmark` |
 | No `statistics=` arg on `Toolkit()` | share count silently ignored | shares ride on income statement |
 | Total **equity** used as share capital | 260x share-count error (240.5bn vs 914.6m) | `shares_from_equity` |
 | Total **PAT** over EPS | +15.65% share count (RELIANCE NCI) | `_with_shares` |
 | Balance sheets exist only at **Q2/Q4**, exactly 6 months apart | `cost_of_debt` returned `None` when bracketing against extremes | `_bracket` |
 | Peer dispersion judged on **full range** | one outlier (DIVISLAB) rejected a good peer set | IQR spread |
-| `debtToEquity` from Yahoo is **percent**, not a ratio | 100x gearing error | documented in `peers` |
+| `debtToEquity` from Yahoo is **percent**, not a ratio | 100x gearing error | `peers`, `server` |
+| `debtToEquity` uses **book** equity | 57% understated unlevered beta (NVS 1.286 vs 0.172) | use `totalDebt/marketCap` |
 | `TATAMOTORS.NS` / `NOVARTIS` return **one-key** info dicts | target silently dropped from its own peer set | `industry_beta` raises |
+| **Terminal value from a discounted cash flow** | double-discounted, 75% low | `nominal[-1]`, closed-form test |
+| `statement_months` says 3 while cash flow is cumulative | 2x on FCFF | `twelve_months` uses `months_for` |
+| Global peer beta vs `^GSPC` | r² 0.081 — barely determined; sector ETF gives 0.364 | report both, warn on gap |
+| `WEAK_R2 = 0.10` | flagged nothing in a market where all names sit 0.109–0.456 | raised to 0.20 |
+| Ind AS 108 geographic tags in Integrated Filing XML | **they do not exist** — business segments only | λ stays manual |
+
 
 
 ---
 
-## 7. Next phases, with decisions already made
+## 7. Each phase, with the decisions taken
 
 ### Phase C — λ revenue exposure ✅ DONE
 
@@ -332,12 +410,19 @@ because none exists yet (Phase D).
 
 - Python **3.14** venv at `equity-research/.venv`.
 - Install: `pip install -e '.[dev]'`. `concall-intelligence` comes from the git pin.
-- A second venv at `/tmp/ftk2` has bare FinanceToolkit for probing.
+  Console script: `equity-mcp` (installed by the same command).
+- **Probe scripts under `/tmp` are ephemeral.** `probe_server.py`,
+  `probe_corrected.py`, `probe_geo.py` and the rest were scratch files and will be
+  gone after a reboot. Nothing in the package depends on them; re-derive from the
+  tests if needed.
+- `/tmp/ZomatoIPO.xlsx` is likewise not committed (third-party, 180KB). Its inputs
+  are frozen in `DAMODARAN_ZOMATO`, so verification tests run without it.
 - **Shell caveat:** heredocs and multi-line `python -c` break in this terminal.
   Write a script file and run it instead. `git commit -F <file>` likewise.
+  `timeout` is not available on macOS.
 - Pushing **hangs** in this shell (credential prompt). The user pushes manually;
-  always verify with `git rev-list --left-right --count origin...HEAD` rather than
-  assuming.
+  always verify with `git rev-list --left-right --count equity-research/main...HEAD`
+  rather than assuming.
 
 ---
 
@@ -345,9 +430,36 @@ because none exists yet (Phase D).
 
 1. Read this file, then `README.md`, then `assumptions.toml`.
 2. `cd ~/github/equity-research && ./.venv/bin/python -m pytest tests/ -q`
-   — expect **186 passed, 10 deselected**.
-3. Confirm both repos are level with their remotes.
-4. All seven phases are done. What remains is use, not construction: run
-   `equity-mcp` against a real client, and decide whether to add XBRL segment
-   parsing for λ (currently user-supplied).
+   — expect **186 passed, 10 deselected** (196 collected).
+3. Confirm both repos are level with their remotes: `equity-research` at `d5604b5`,
+   `concall-intelligence` at `3cac0dc`.
+4. **v1 is done.** Nothing is half-built. Pick one of these if work continues:
+   - **Validate the DCF against an independent published per-share value.** This is
+     the largest remaining gap: Phase B proved the cost-of-capital formulas to
+     0.0000bp, but no DCF output has been checked against anything. Everything else
+     has been.
+   - **Wire the server into OpenWork** as `mcp.servers.<name>`, `type: "local"`.
+   - **Normalise the DCF base year** (multi-year average FCFF, growth from
+     reinvestment rate × ROIC) so LUPIN stops landing above market at every
+     assumption.
+5. **λ stays manual by decision.** §8 records why: the Integrated Filing XBRL carries
+   business segments only, and automated λ would need the annual report.
+
+## 11. Commits, for orientation
+
+```
+d5604b5  docs: record that automated lambda is not available from this XBRL
+1fdc3b9  server: an MCP server over the valuation pipeline
+964cfac  global_beta: bottom-up beta, and the book-equity trap
+21a65d4  docs: correct a 10x revenue misreading and record the DCF improvement
+8708318  dcf: free cash flow to the firm, with the Indian-filing guardrails
+3d3faf1  verification: reproduce Damodaran's Zomato worked example
+3c225bb  exposure: scale the country premium by revenue exposure
+33472f3  riskfree: stop double-counting India's sovereign risk
+222e6de  sources: read Rf and ERP from CCIL and Damodaran instead of pinning them
+14486e2  peers: industry betas with Hamada, and multiple medians
+88a47dc  valuation: a checked boundary that fails loudly instead of plausibly
+efc65e3  assumptions, capital: sourced rates and an honest cost of debt
+```
+
 
