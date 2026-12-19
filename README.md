@@ -36,7 +36,57 @@ Several of these were wrong in the plan and only surfaced by running the code:
   which has no `LUPIN` (an NSE symbol) — so statement-only ratios work, but
   anything price-dependent needs a price source or a Yahoo-style ticker.
 
-## Install
+## Adapting FinanceToolkit for India
+
+FinanceToolkit is built around US and euro-area assumptions. Four are wrong here,
+and **three fail silently** — they change every number while looking plausible:
+
+| Assumption | Default | Problem | Silent? |
+|---|---|---|---|
+| Risk-free rate | US 10Y (~4%) | India 10Y G-Sec is ~6.9% | **yes** |
+| Benchmark | `SPY` | S&P 500 beta is meaningless for NSE | **yes** |
+| Price symbol | `LUPIN` | Yahoo needs `LUPIN.NS` | no |
+| Frame ticker | — | Must match the Toolkit ticker exactly | **yes** |
+| Currency | USD-converted | Statements are INR | **yes** |
+
+`equity_research.india` handles what it can:
+
+```python
+from equity_research import india_capm, statement_frames, wacc, yahoo_symbol
+
+symbol = yahoo_symbol("LUPIN")            # "LUPIN.NS"
+frames = statement_frames(series, ticker=symbol)   # same symbol - see below
+toolkit = Toolkit(tickers=[symbol], benchmark_ticker="^NSEI", **frames)
+
+coe  = india_capm(beta=1.0, equity_risk_premium=0.07)   # 13.90%
+cap  = wacc(cost_of_equity=coe, cost_of_debt=0.09,
+            equity_value=equity, debt_value=debt, tax_rate=0.25)  # 12.77%
+```
+
+### The risk-free rate cannot be expressed at all
+
+`risk_free_rate` accepts **only** `13w`/`5y`/`10y`/`30y` (US Treasury) and the
+`eur_*` curve. `risk_free_rate="inr_10y"` raises `InvalidArgumentError`. So
+`india_capm` and `wacc` are computed here rather than delegated — there is no
+supported way to tell FinanceToolkit about India. A test pins this, so if a future
+version adds support it fails and the workaround gets revisited.
+
+### The frame-ticker trap
+
+If the ticker in your frames differs from `Toolkit(tickers=[...])`, you get **empty
+statements with no warning** — every figure silently gone. Since prices need
+`.NS` and our XBRL uses the bare code, this is the normal case, not an edge case.
+Always pass the same symbol to both; two tests cover it.
+
+### What still needs a decision
+
+- **Risk-free rate source.** No free live India G-Sec feed is wired up; the
+  constant is a pinned reference (6.90%) and should be refreshed or overridden.
+- **Equity risk premium.** 7% is a placeholder. India's ERP is materially above
+  the US ~5%; use a sourced figure before trusting a valuation.
+- **Currency conversion.** For cross-ticker comparison, decide whether to convert
+  or keep everything in INR.
+
 
 ```bash
 pip install -e '.[dev]'

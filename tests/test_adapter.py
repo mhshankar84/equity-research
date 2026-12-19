@@ -146,3 +146,35 @@ def test_toolkit_rejects_a_frame_without_the_ticker_level():
 
     with pytest.raises(ValueError, match="two index levels"):
         Toolkit(tickers=["LUPIN"], quarterly=True, start_date="2026-01-01", **stripped)
+
+
+
+def test_ticker_mismatch_silently_empties_the_statements():
+    """The trap this guard exists for: no error, just nothing.
+
+    Prices need ``LUPIN.NS`` while our XBRL arrives as ``LUPIN``. Passing the
+    suffixed symbol to Toolkit() while the frames carry the bare code returns an
+    **empty** income statement without raising, so every figure vanishes quietly.
+    """
+    from financetoolkit import Toolkit
+
+    mismatched = statement_frames(_series(LUPIN_Q2, LUPIN_Q1))  # keyed "LUPIN"
+    toolkit = Toolkit(
+        tickers=["LUPIN.NS"], quarterly=True, start_date="2025-01-01", **mismatched
+    )
+    assert toolkit.get_income_statement().empty
+
+
+def test_ticker_override_keeps_frames_visible_to_the_toolkit():
+    """Passing the price symbol to statement_frames() is the fix."""
+    from financetoolkit import Toolkit
+
+    frames = statement_frames(_series(LUPIN_Q2, LUPIN_Q1), ticker="LUPIN.NS")
+    assert frames["income"].index.get_level_values(0).unique().tolist() == ["LUPIN.NS"]
+
+    toolkit = Toolkit(
+        tickers=["LUPIN.NS"], quarterly=True, start_date="2025-01-01", **frames
+    )
+    statement = toolkit.get_income_statement()
+    assert not statement.empty
+    assert "Revenue" in statement.index
