@@ -343,6 +343,8 @@ Refresh them with `fetch_gsec()` and `fetch_erp("India")`, then update
   values fed in, not given the cash-flow forecast.
 
 `docs/HANDOFF.md` has the full state, the traps, and where to pick up.
+`docs/NETWORK.md` separates a proxy misconfiguration from an NSE/CCIL refusal, which
+look alike but share no fix.
 
 
 
