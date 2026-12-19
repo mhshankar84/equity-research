@@ -380,6 +380,55 @@ effort:
 3. Derive λ from a filing *proxy* such as export incentives or FX gains, which is
    inferential and should not be presented as disclosed data.
 
+### Country-weighted λ: 9 of 10 jurisdictions, Russia not among them
+
+`parse_damodaran(workbook, country)` reads per-country CRPs, which is what a
+country-weighted λ needs. The sheet has **two row layouts** and they are not
+equivalent:
+
+```
+rated    C=rating            D=default spread  E=total ERP  F=country risk
+unrated  C=mature+spread     D=default spread  E=spread x 0.6564   (no F, no G)
+```
+
+The 29 unrated countries, **Russia among them**, have no country-risk column. Their
+`C` is mature-plus-spread rather than a total, and `E` is the spread scaled *down*.
+An attempt to read them as rated rows gave Russia a 5.57% mature premium instead of
+4.23%. `parse_damodaran` therefore returns `None` for them deliberately: deriving a
+CRP as `spread x relative volatility` is a calculation, not a reading.
+
+Available for weighting: India, US, Brazil, South Africa, Japan, Germany, China, UK,
+France. **Not** Russia — a caller needing it must supply the CRP explicitly.
+
+### DCF parity: the Zomato sheet supports it (inspected 2026-12-19)
+
+`ZomatoIPO.xlsx` → `Valuation output` contains a fully itemised bridge that
+reconciles to the paisa:
+
+```
+Value of operating assets      263,006.83
+  - Debt                         1,534.63
+  - Minority interests              57.09
+  + Cash                        15,332.03
+  + IPO Proceeds (stay in firm) 90,000.00
+  + Non-operating assets        30,627.67
+= Value of equity              397,374.81
+  - Value of options            73,244.53
+= Equity in common stock       324,130.28
+  / Shares (7,946.68m)
+= Per share                         40.79
+```
+
+Also present: PV of ten FCFF years (50,979.90), PV of terminal (225,869.40), the
+probability-of-failure adjustment (`0.9 x sum + 0.1 x proceeds = 263,006.83`),
+terminal cost of capital 8.97%, and cost of capital 10.2525%.
+
+**`discounted_cash_flow()` supports none of the bridge beyond `net_debt`.** It has no
+minority interest, non-operating assets, options, IPO proceeds, or failure
+adjustment. So a parity test would fail today — not because the discounting is wrong
+(Phase B proved Ke and WACC) but because the bridge is missing.
+
+
 **Open decisions the user has not yet answered:**
 
 1. Whether Phase F should be narrowed to the three ready tools now, or wait until
