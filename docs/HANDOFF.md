@@ -529,7 +529,8 @@ because none exists yet (Phase D).
    - **Normalise the DCF base year** (multi-year average FCFF, growth from
      reinvestment rate × ROIC) so LUPIN stops landing above market at every
      assumption.
-   - **Wire the server into OpenWork** as `mcp.servers.<name>`, `type: "local"`.
+   - **Wire the server into OpenWork**: `mcp.<name>`, `type: "local"`, in the
+     workspace's `opencode.jsonc` (no `servers` wrapper), absolute paths.
 
 ## 11. Commits, for orientation
 

@@ -254,8 +254,35 @@ equity-mcp                      # stdio, what a desktop client spawns
 equity-mcp --transport http --port 8080
 ```
 
-Register under `mcp.servers.<name>` with `type: "local"` in OpenWork. A bare
-`mcp.<name>` is the V1 config form and is **silently ignored**.
+Register under `mcp.<name>` with `"type": "local"` in the workspace config. The file is
+`opencode.jsonc` at the **root of the OpenWork workspace folder** — not a global path,
+and not `.config/openwork/runtime-opencode-config.json` (that is generated at runtime and
+is overwritten).
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "equity-research": {
+      "type": "local",
+      "command": ["/Users/you/github/equity-research/.venv/bin/equity-mcp"],
+      "cwd": "/Users/you/github/equity-research",
+      "enabled": true
+    }
+  }
+}
+```
+
+Three things that cause a silent failure rather than an error:
+
+- **`command` is an array.** A bare string is the older form and may be ignored.
+- **Relative paths do not resolve.** A server is spawned from the app's own process, so
+  use absolute paths for both the executable and `cwd`. `~` is not expanded.
+- **No output on stdout.** Anything a dependency prints corrupts the JSON-RPC stream:
+  the server connects and then never answers. `equity-mcp` redirects stray prints to
+  stderr already; a hand-rolled server must do the same.
+
+Env vars are read with `"environment": {"KEY": "{env:KEY}"}`.
 
 Five tools:
 
