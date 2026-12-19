@@ -10,8 +10,9 @@ already parses the exchange's own Ind AS XBRL.
 
 ## Status
 
-Early. The adapter (`equity_research.adapter`) converts `FinancialSeries` into the
-statement frames FinanceToolkit accepts. The MCP server is not built yet.
+Phases 1, 3 and 5 of the valuation plan are built: sourced assumptions, checked
+construction, and honest cost-of-debt/tax. Next is Phase 4 (regression beta), then
+Phase 2 (live CCIL/Damodaran parsers).
 
 ## What the adapter knows that is easy to get wrong
 
@@ -35,6 +36,35 @@ Several of these were wrong in the plan and only surfaced by running the code:
 - **Valuation ratios need a price feed.** FinanceToolkit pulls prices from Yahoo,
   which has no `LUPIN` (an NSE symbol) — so statement-only ratios work, but
   anything price-dependent needs a price source or a Yahoo-style ticker.
+
+## Usage
+
+```python
+from concall_intel.ingestion.financials import fetch_xbrl_periods
+from concall_intel.schemas.financials import FinancialSeries
+
+from equity_research import build, cost_of_debt, load_assumptions, tax_profile
+
+series = FinancialSeries(ticker="LUPIN", periods=fetch_xbrl_periods("LUPIN"))
+assumptions = load_assumptions()          # from assumptions.toml
+
+toolkit = build(series, assumptions=assumptions)   # checks all the traps below
+print(assumptions.describe())             # Rf, ERP, sources, age
+
+cod = cost_of_debt(series.periods)        # None when it cannot be computed honestly
+tax = tax_profile(series.periods)
+```
+
+`build()` raises `ValuationUnavailable` rather than returning something plausible when:
+
+- a statement comes back **empty** (the ticker-mismatch trap)
+- the benchmark is not the index requested (a forgotten `benchmark_ticker` silently
+  uses `SPY`, which returns a *complete* series for an NSE stock)
+- `Weighted Average Shares` is missing, so per-share output has no denominator
+- there is too little date overlap between stock and benchmark to regress a beta
+
+Network tests are excluded by default: `pytest` runs offline, `pytest -m network`
+runs the live ones.
 
 ## Adapting FinanceToolkit for India
 

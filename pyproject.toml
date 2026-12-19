@@ -24,6 +24,12 @@ dev = ["pytest>=8.0", "ruff>=0.5"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Network tests hit Yahoo and the exchange. Deselected by default so the suite
+# runs offline and deterministically; run with `pytest -m network`.
+addopts = "-m 'not network'"
+markers = [
+    "network: requires live network access (Yahoo prices, exchange filings)",
+]
 
 # concall-intelligence is consumed by commit ref rather than from an index, which
 # hatchling refuses unless explicitly allowed.

@@ -33,16 +33,24 @@ from equity_research.india import (
     wacc,
     yahoo_symbol,
 )
+from equity_research.valuation import (
+    SHARES_LINE,
+    ValuationUnavailable,
+    build,
+)
 
 __all__ = [
     "INDIA_10Y_G_SEC",
     "NIFTY_50",
+    "SHARES_LINE",
     "STATUTORY_TAX_RATE_INDIA",
     "AssumptionsMissing",
     "CostOfDebt",
     "IndiaAssumptions",
     "TaxProfile",
+    "ValuationUnavailable",
     "balance_frame",
+    "build",
     "cash_frame",
     "cost_of_debt",
     "income_frame",
