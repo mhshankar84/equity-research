@@ -3,9 +3,11 @@
 Everything needed to continue after a chat compaction. Figures here were measured
 against the repos and live data, not recalled.
 
-**Status: all seven phases done.** Formulas verified against a published valuation,
-DCF with its guardrails, bottom-up beta, and an **MCP server** (§6) exposing five
-tools.
+**Status: v1 done, plus a v2 increment in progress.** All seven phases are built and
+verified. Phase 1 of the v2 work (country-weighted λ groundwork) is done; **Phase 3
+(DCF bridge) is scoped but not started** — see §8.
+
+Both repos are **level with their remotes**. `equity-research` is at `7fdc097`.
 
 ---
 
@@ -21,14 +23,14 @@ Two repos matter:
 | Repo | Role | State |
 |---|---|---|
 | `concall-intelligence` | XBRL parser, signals, ingestion | `3cac0dc`, **pushed**, 656 tests |
-| `equity-research` | Valuation, peers, India adapters, MCP server | `d5604b5`, **pushed**, 186 tests |
+| `equity-research` | Valuation, peers, India adapters, MCP server | `7fdc097`, **pushed**, 195 tests |
 
 `equity-research` depends on `concall-intelligence` **by commit ref**
 (`@9855644`) — option C, no core repo. Bump the pin deliberately.
 
 ---
 
-## 2. Phase status — all done
+## 2. Phase status — v1 all done
 
 | Phase | What | State |
 |---|---|---|
@@ -43,8 +45,17 @@ Order agreed with the user: **A → C → B → D → E → F**. B sits before D
 of capital is locked before `dcf.py` discounts with it. F is last so its schemas
 reflect the final `RiskFree` / `RevenueExposure` / `ValuationUnavailable` types.
 
-**v1 is complete.** λ stays manual by decision (see §8), and the DCF has never been
-validated against an independent per-share number (see §8).
+### v2 increment
+
+| # | What | State |
+|---|---|---|
+| **1** | Country CRPs for weighted λ | ✅ `parse_damodaran` both layouts, 9 tests |
+| **2** | DCF parity vs Zomato | ⬜ scoped, needs the bridge first (§8) |
+
+**v1 is complete and λ stays manual by decision** (§8). The DCF has never been
+validated against an independent per-share number — and **could not be**, because the
+EV→equity bridge is not modelled (§8).
+
 
 
 ---
@@ -167,14 +178,17 @@ src/equity_research/                                                3,291 lines
   server.py       504  MCP server: five tools, stdout discipline, refusals as data
   india.py        172  yahoo_symbol, india_capm (exposure-aware), wacc
   __init__.py     165  66 exports
-tests/           2114  186 offline + 10 network
+tests/           2216  195 offline + 10 network
 ```
 
 Entry point for a new session: read `README.md` (traps with evidence), then this
 file, then `assumptions.toml`.
 
-**Tests:** `pytest` → 186 passed, 10 deselected. `pytest -m network` → 10 passed.
-Split is in `pyproject.toml` via `addopts = "-m 'not network'"`.
+**Tests:** `pytest` → 195 passed, 10 deselected. `pytest -m network` → 10 passed (205
+collected). Split is in `pyproject.toml` via `addopts = "-m 'not network'"`.
+
+`tests/test_country_rows.py` is **network-gated in practice**: it reads
+`/tmp/ctryprem.xlsx` and skips when absent. Not committed because it is third-party.
 
 **Dependencies:** pandas, pydantic, fastmcp, mcp, financetoolkit, and
 `concall-intelligence` pinned by git commit. Console script: `equity-mcp`.
@@ -205,6 +219,7 @@ Each was found by running code against live data, and each has a test.
 | Global peer beta vs `^GSPC` | r² 0.081 — barely determined; sector ETF gives 0.364 | report both, warn on gap |
 | `WEAK_R2 = 0.10` | flagged nothing in a market where all names sit 0.109–0.456 | raised to 0.20 |
 | Ind AS 108 geographic tags in Integrated Filing XML | **they do not exist** — business segments only | λ stays manual |
+| Damodaran country sheet has **two row layouts** | unrated rows have no CRP column; reading them as rated gave Russia a 5.57% mature premium | `parse_damodaran` refuses them |
 
 
 
@@ -479,24 +494,29 @@ because none exists yet (Phase D).
 
 1. Read this file, then `README.md`, then `assumptions.toml`.
 2. `cd ~/github/equity-research && ./.venv/bin/python -m pytest tests/ -q`
-   — expect **186 passed, 10 deselected** (196 collected).
-3. Confirm both repos are level with their remotes: `equity-research` at `d5604b5`,
+   — expect **195 passed, 10 deselected** (205 collected).
+3. Both repos are level with their remotes: `equity-research` at `7fdc097`,
    `concall-intelligence` at `3cac0dc`.
-4. **v1 is done.** Nothing is half-built. Pick one of these if work continues:
-   - **Validate the DCF against an independent published per-share value.** This is
-     the largest remaining gap: Phase B proved the cost-of-capital formulas to
-     0.0000bp, but no DCF output has been checked against anything. Everything else
-     has been.
-   - **Wire the server into OpenWork** as `mcp.servers.<name>`, `type: "local"`.
+4. **v1 is complete.** The v2 increment has one phase done and one scoped:
+   - ✅ **Country-weighted λ groundwork** — `parse_damodaran` now handles both row
+     layouts and refuses the 29 unrated countries deliberately. 9 of 10 major
+     jurisdictions readable; Russia is not.
+   - ⬜ **DCF bridge (not started).** The Zomato sheet itemises an EV→equity bridge
+     that `discounted_cash_flow()` does not model (§8). Scope: minority interest,
+     non-operating assets, options, share count, and optionally the
+     probability-of-failure adjustment. Then a parity test against the figures in §8.
+5. Two other things worth doing, unchanged from before:
    - **Normalise the DCF base year** (multi-year average FCFF, growth from
      reinvestment rate × ROIC) so LUPIN stops landing above market at every
      assumption.
-5. **λ stays manual by decision.** §8 records why: the Integrated Filing XBRL carries
-   business segments only, and automated λ would need the annual report.
+   - **Wire the server into OpenWork** as `mcp.servers.<name>`, `type: "local"`.
 
 ## 11. Commits, for orientation
 
 ```
+7fdc097  docs: record the Phase 1 outcome and what the Zomato sheet offers
+030f004  sources: stop reading unrated Damodaran rows as if they were rated
+43d8a19  docs: bring the handoff up to date for a compaction
 d5604b5  docs: record that automated lambda is not available from this XBRL
 1fdc3b9  server: an MCP server over the valuation pipeline
 964cfac  global_beta: bottom-up beta, and the book-equity trap
@@ -510,5 +530,6 @@ d5604b5  docs: record that automated lambda is not available from this XBRL
 88a47dc  valuation: a checked boundary that fails loudly instead of plausibly
 efc65e3  assumptions, capital: sourced rates and an honest cost of debt
 ```
+
 
 

@@ -256,12 +256,18 @@ Refresh them with `fetch_gsec()` and `fetch_erp("India")`, then update
 
 - **λ is manual.** Geographic revenue is not in the Integrated Filing XBRL — those
   carry business segments only, verified across four companies. λ comes from the
-  annual report, entered by hand.
-- **The DCF is unvalidated.** The cost of capital is verified to 0.0000bp against
-  Damodaran, but no per-share DCF output has been checked against an independent
-  valuation. It has only been sanity-checked.
+  annual report, entered by hand. A country-weighted helper is possible: per-country
+  CRPs read for 9 of 10 major jurisdictions (Russia is unrated in the source).
+- **The DCF bridge is missing.** `discounted_cash_flow()` models only `net_debt`.
+  Damodaran's own sheet then subtracts minority interest, adds cash, non-operating
+  assets and options, and divides by diluted shares. None of that is modelled, so a
+  per-share figure here is an operating-asset value, not a defensible share price.
+- **The DCF is therefore unvalidated.** The cost of capital is verified to 0.0000bp
+  against Damodaran; no per-share output has been checked against an independent
+  valuation, and with the bridge missing it could not be.
 
 `docs/HANDOFF.md` has the full state, the traps, and where to pick up.
+
 
 
 ## The CCIL state-loan trap
