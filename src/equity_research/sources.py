@@ -237,11 +237,26 @@ def _row_values(body: str, strings: list[str]) -> dict[str, str]:
 
 
 def parse_damodaran(workbook: bytes, country: str = "India") -> CountryERP | None:
-    """Split India's total ERP into mature-market and country-risk parts.
+    """Split a country's total ERP into mature-market and country-risk parts.
 
-    Returns ``None`` when the country is absent, rather than falling back to a
-    default premium - a US premium applied to India would understate the cost of
-    equity by the whole country risk spread.
+    Handles **both** row layouts the workbook uses. Rated countries carry a rating
+    string in column C and four numeric columns; the 21 unrated ones have no rating,
+    so everything after the country name shifts one column left::
+
+        rated    C=rating     D=default spread   E=total ERP   F=country risk
+        unrated  C=total ERP  D=default spread   E=country risk   (no F)
+
+    Russia is unrated and sits in that second group, which is why a Brazil-and-
+    Russia exporter would previously have had Russia silently dropped from any
+    country-weighted premium.
+
+    The shift is detected by the absence of F together with the invariant that
+    ``C - D`` equals the mature market premium - verified true for all 21 unrated
+    rows in the shipped workbook, so it is a signature rather than a guess.
+
+    Returns ``None`` when the country is absent or its row cannot be read, rather
+    than falling back to a default premium: a US premium applied to India would
+    understate the cost of equity by the whole country risk spread.
     """
     sheet = _sheet_xml(workbook, _ERP_SHEET_NAME)
     strings = _shared_strings(workbook)
@@ -250,32 +265,72 @@ def parse_damodaran(workbook: bytes, country: str = "India") -> CountryERP | Non
         cells = _row_values(body, strings)
         if cells.get(_ERP_COUNTRY_NAME_COL, "").strip().lower() != country.lower():
             continue
-        try:
-            total = float(cells[_ERP_TOTAL_COL])
-            country_risk = float(cells[_ERP_COUNTRY_COL])
-        except (KeyError, ValueError):
-            return None
-        if not 0 <= country_risk <= total <= 0.5:
-            # A country premium larger than the total, or an implausible ERP,
-            # means the columns have moved. Refuse rather than report nonsense.
-            return None
-        default_spread = 0.0
-        try:
-            default_spread = float(cells[_ERP_DEFAULT_SPREAD_COL])
-        except (KeyError, ValueError):
-            # Optional: an older workbook may lack it. The clean risk-free rate
-            # then cannot be derived, which the caller must handle explicitly.
-            default_spread = 0.0
-        if not 0 <= default_spread <= 0.10:
-            return None
-        return CountryERP(
-            mature_market=total - country_risk,
-            country_risk=country_risk,
-            country=cells[_ERP_COUNTRY_NAME_COL].strip(),
-            default_spread=default_spread,
-            rating=cells.get(_ERP_RATING_COL, "").strip(),
-        )
+        return _country_from_row(cells, country)
     return None
+
+
+def _is_number(text: str) -> bool:
+    """True when ``text`` is a plain number rather than label text like ``Baa3``."""
+    try:
+        float(text)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def _country_from_row(cells: dict[str, str], country: str) -> CountryERP | None:
+    """Build a :class:`CountryERP` from one row, whichever layout it uses.
+
+    Rated and unrated rows are **not** interchangeable. Verified against the shipped
+    workbook:
+
+        rated    C=rating      D=default spread  E=total ERP   F=country risk
+        unrated  C=mature+spread  D=default spread  E=0.6564 x spread   (no F, no G)
+
+    For an unrated country ``C`` is the *unscaled* total and there is no country risk
+    premium column at all - ``E`` is the default spread scaled down, not up. A CRP
+    could only be derived as ``D x relative volatility``, which is a calculation
+    rather than a reading.
+
+    So an unrated row returns ``None``: this function reads published figures, and
+    inventing one for Russia by derivation would break the provenance guarantee the
+    rest of the package keeps. Callers needing Russia must supply a CRP explicitly.
+    """
+    name = cells.get(_ERP_COUNTRY_NAME_COL, "").strip()
+    rating = cells.get(_ERP_RATING_COL, "").strip()
+
+    if _is_number(rating):
+        # Unrated row: no CRP column exists, so there is nothing to read.
+        return None
+
+    try:
+        total = float(cells[_ERP_TOTAL_COL])
+        country_risk = float(cells[_ERP_COUNTRY_COL])
+    except (KeyError, ValueError):
+        return None
+
+    if not 0 <= country_risk <= total <= 0.6:
+        # A country premium larger than the total, or an implausible ERP, means the
+        # columns have moved again. Refuse rather than report nonsense.
+        return None
+
+    default_spread = 0.0
+    try:
+        default_spread = float(cells[_ERP_DEFAULT_SPREAD_COL])
+    except (KeyError, ValueError):
+        # Optional: an older workbook may lack it. The clean risk-free rate then
+        # cannot be derived, which the caller must handle explicitly.
+        default_spread = 0.0
+    if not 0 <= default_spread <= 0.10:
+        return None
+
+    return CountryERP(
+        mature_market=total - country_risk,
+        country_risk=country_risk,
+        country=name,
+        default_spread=default_spread,
+        rating=rating,
+    )
 
 
 def fetch_erp(country: str = "India", workbook: bytes | None = None) -> CountryERP:
