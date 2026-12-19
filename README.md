@@ -254,49 +254,40 @@ equity-mcp                      # stdio, what a desktop client spawns
 equity-mcp --transport http --port 8080
 ```
 
-Register under `mcp.<name>` with `"type": "local"` in the workspace's
-**`.opencode/openwork.json`**. The path is fixed:
-`openworkConfigPath()` in the app is `<workspace>/.opencode/openwork.json`.
+Register under `mcp.servers.<name>` with `"type": "local"` in the workspace's
+`.opencode/opencode.jsonc`.
 
 ```jsonc
-// /Volumes/Workspace/Stock Analysis/.opencode/openwork.json
+// /Volumes/Workspace/Stock Analysis/.opencode/opencode.jsonc
 {
-  "version": 1,
+  "$schema": "https://opencode.ai/config.json",
   "mcp": {
-    "equity-research": {
-      "type": "local",
-      "command": ["/Users/you/github/equity-research/.venv/bin/equity-mcp"],
-      "cwd": "/Users/you/github/equity-research",
-      "enabled": true
+    "servers": {
+      "equity-research": {
+        "type": "local",
+        "command": ["/Users/you/github/equity-research/.venv/bin/equity-mcp"],
+        "cwd": "/Users/you/github/equity-research"
+      }
     }
   }
 }
 ```
 
-**This is not `opencode.jsonc`.** Editing `opencode.jsonc` at the workspace root has no
-effect on MCP servers — the app reads `.opencode/openwork.json`, which the *MCP* screen
-writes via `mcp.add`. If you hand-edit the wrong file the failure is silent: no error,
-no server, nothing in the log.
+**Not `.opencode/openwork.json`.** That file is the desktop app's internal
+bookkeeping, not an opencode config; opencode never reads it, so a server written
+there fails silently. The files opencode reads, lowest precedence first:
 
-Restart the app afterwards. A running instance does not pick up a hand-edited file.
-
-Three things that cause a silent failure rather than an error:
-
-- **`command` is an array.** A bare string is the older form and may be ignored.
-- **Relative paths do not resolve.** A server is spawned from the app's own process, so
-  use absolute paths for both the executable and `cwd`. `~` is not expanded.
-- **No output on stdout.** Anything a dependency prints corrupts the JSON-RPC stream:
-  the server connects and then never answers. `equity-mcp` redirects stray prints to
-  stderr already; a hand-rolled server must do the same.
-
-Env vars are read with `"environment": {"KEY": "{env:KEY}"}`.
-
-To confirm the app actually loaded it, check that the process exists rather than
-trusting the UI:
-
-```bash
-pgrep -fl equity-mcp
 ```
+~/.config/opencode/opencode.json(c)          global
+<project>/opencode.json(c)                    project root
+<project>/.opencode/opencode.json(c)          project, highest precedence
+```
+
+Note the `servers` wrapper — MCP entries sit under `mcp.servers`, not directly
+under `mcp`. Skills live separately at `.opencode/skills/<id>/SKILL.md`.
+
+Restart OpenWork afterwards. Confirm with `pgrep -fl equity-mcp` rather than
+trusting the UI.
 
 Five tools:
 
