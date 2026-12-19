@@ -23,7 +23,7 @@ Two repos matter:
 | Repo | Role | State |
 |---|---|---|
 | `concall-intelligence` | XBRL parser, signals, ingestion | `3cac0dc`, **pushed**, 656 tests |
-| `equity-research` | Valuation, peers, India adapters, MCP server | `7fdc097`, **pushed**, 195 tests |
+| `equity-research` | Valuation, peers, India adapters, MCP server | `7fdc097`+bridge, **pushed**, 214 tests |
 
 `equity-research` depends on `concall-intelligence` **by commit ref**
 (`@9855644`) — option C, no core repo. Bump the pin deliberately.
@@ -50,11 +50,11 @@ reflect the final `RiskFree` / `RevenueExposure` / `ValuationUnavailable` types.
 | # | What | State |
 |---|---|---|
 | **1** | Country CRPs for weighted λ | ✅ `parse_damodaran` both layouts, 9 tests |
-| **2** | DCF parity vs Zomato | ⬜ scoped, needs the bridge first (§8) |
+| **2** | DCF parity vs Zomato | ✅ `bridge.py` + parity to 1e-6, 19 tests |
 
-**v1 is complete and λ stays manual by decision** (§8). The DCF has never been
-validated against an independent per-share number — and **could not be**, because the
-EV→equity bridge is not modelled (§8).
+**v1 is complete and λ stays manual by decision** (§8). The DCF bridge now exists and
+is verified to 1e-6 against Damodaran's Zomato sheet, but its optional items are not
+yet auto-populated from XBRL (§8).
 
 
 
@@ -174,6 +174,7 @@ src/equity_research/                                                3,291 lines
   global_beta.py  257  bottom-up beta from global peers, STATUTORY_TAX, dedup
   exposure.py      88  RevenueExposure (lambda), from_breakdown()
   dcf.py          284  twelve_months(), discounted_cash_flow(), business-type guards
+  bridge.py       134  EquityBridge: failure adjustment, EV->equity, options
   verification.py 186  parity_check() vs Damodaran Zomato, drift_report()
   server.py       504  MCP server: five tools, stdout discipline, refusals as data
   india.py        172  yahoo_symbol, india_capm (exposure-aware), wacc
@@ -184,7 +185,7 @@ tests/           2216  195 offline + 10 network
 Entry point for a new session: read `README.md` (traps with evidence), then this
 file, then `assumptions.toml`.
 
-**Tests:** `pytest` → 195 passed, 10 deselected. `pytest -m network` → 10 passed (205
+**Tests:** `pytest` → 214 passed, 10 deselected. `pytest -m network` → 10 passed (224
 collected). Split is in `pyproject.toml` via `addopts = "-m 'not network'"`.
 
 `tests/test_country_rows.py` is **network-gated in practice**: it reads
@@ -443,6 +444,26 @@ minority interest, non-operating assets, options, IPO proceeds, or failure
 adjustment. So a parity test would fail today — not because the discounting is wrong
 (Phase B proved Ke and WACC) but because the bridge is missing.
 
+### The bridge is now built and verified ✅
+
+`bridge.py` implements it, and `discounted_cash_flow(bridge=...)` uses it. Starting
+from the two present values the sheet reports, the walk reproduces **40.788117** to
+1e-6. Live effect on LUPIN: **Rs 3,174 → Rs 2,692** per share, a 15% overstatement
+removed.
+
+**The terminal value is deliberately not reproduced.** Its numerator is not any single
+visible cell — `PV(terminal)` in the sheet is `TV x L17`, and `TV` itself does not
+reconcile to `M13 / (M16 - M2)`. Since the numerator cannot be read, the present value
+of the terminal is an input. Testing the bridge is meaningful; reverse-engineering
+Damodaran's cell internals would not be.
+
+**Still manual:** `NonControllingInterest` and
+`InvestmentsAccountedForUsingEquityMethod` exist in the filings but are **not** in
+`concall-intelligence`'s `_XBRL_FIELDS`, so `FinancialPeriod` never sees them. Wiring
+them means changing that repo on a pinned commit. Options, failure probability and
+non-operating assets are never inferable from XBRL at all.
+
+
 
 **Open decisions the user has not yet answered:**
 
@@ -494,17 +515,16 @@ because none exists yet (Phase D).
 
 1. Read this file, then `README.md`, then `assumptions.toml`.
 2. `cd ~/github/equity-research && ./.venv/bin/python -m pytest tests/ -q`
-   — expect **195 passed, 10 deselected** (205 collected).
+   — expect **214 passed, 10 deselected** (224 collected).
 3. Both repos are level with their remotes: `equity-research` at `7fdc097`,
    `concall-intelligence` at `3cac0dc`.
 4. **v1 is complete.** The v2 increment has one phase done and one scoped:
    - ✅ **Country-weighted λ groundwork** — `parse_damodaran` now handles both row
      layouts and refuses the 29 unrated countries deliberately. 9 of 10 major
      jurisdictions readable; Russia is not.
-   - ⬜ **DCF bridge (not started).** The Zomato sheet itemises an EV→equity bridge
-     that `discounted_cash_flow()` does not model (§8). Scope: minority interest,
-     non-operating assets, options, share count, and optionally the
-     probability-of-failure adjustment. Then a parity test against the figures in §8.
+   - ✅ **DCF bridge** — `bridge.py`, verified to 1e-6 against the Zomato sheet (§8).
+     Still manual: auto-populating minority interest and non-operating assets from
+     XBRL needs a change in `concall-intelligence` (§8).
 5. Two other things worth doing, unchanged from before:
    - **Normalise the DCF base year** (multi-year average FCFF, growth from
      reinvestment rate × ROIC) so LUPIN stops landing above market at every

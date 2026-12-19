@@ -201,6 +201,52 @@ local 0.602 vs bottom-up 0.422, spread -0.180
 The gap warning fired, which is the guard doing its job: two defensible methods
 disagree by 0.198, so neither should be trusted without review.
 
+## The EV → equity bridge
+
+`EquityBridge` turns a value of *operating assets* into a share price. `net_debt`
+alone ignores minority interests, non-operating holdings, and the option pool — and
+the option pool is what makes a per-share figure wrong for exactly the Indian names
+people value.
+
+**Verified against Damodaran's Zomato sheet**, starting from the two present values
+it reports:
+
+```
+PV(CF 10y) 50,979.90 + PV(terminal) 225,869.40  =  276,849.30
+× (1 − 0.10) + 0.10 × 138,424.65                =  263,006.83
+− 1,534.63 debt − 57.09 minority
++ 15,332.03 cash + 90,000 IPO + 30,627.67 non-op  =  397,374.81
+− 73,244.53 options                              =  324,130.28
+÷ 7,946.68m shares                               =       40.79
+```
+
+Reproduced to **1e-6**. The terminal value's *construction* is deliberately not
+reproduced — its numerator is not any single visible cell — so its present value is
+an input. Testing the bridge is meaningful; reverse-engineering Damodaran's cell
+internals would not be.
+
+**Live effect on LUPIN:** Rs 3,174/share net-debt-only → **Rs 2,692** with the bridge.
+A 15% overstatement, corrected.
+
+```python
+from equity_research import EquityBridge, discounted_cash_flow
+
+bridge = EquityBridge(
+    debt=54_958_000_000, cash=19_390_700_000,
+    minority_interest=6_900_000, non_operating_assets=297_900_000,
+)
+result = discounted_cash_flow(..., bridge=bridge, shares=457_300_000)
+```
+
+Optional items default to 0.0, but `unpriced_notes()` reports which were left at zero
+so a zero options value cannot be mistaken for "there are no options". The DCF
+surfaces those notes as its `warning`.
+
+**Not yet auto-populated from XBRL.** `NonControllingInterest` and
+`InvestmentsAccountedForUsingEquityMethod` exist in the filings but are not in
+`concall-intelligence`'s `_XBRL_FIELDS`, so they never reach `FinancialPeriod`. Wiring
+them is a change to that repo, on a pinned commit.
+
 ## MCP server
 
 ```bash
@@ -258,13 +304,16 @@ Refresh them with `fetch_gsec()` and `fetch_erp("India")`, then update
   carry business segments only, verified across four companies. λ comes from the
   annual report, entered by hand. A country-weighted helper is possible: per-country
   CRPs read for 9 of 10 major jurisdictions (Russia is unrated in the source).
-- **The DCF bridge is missing.** `discounted_cash_flow()` models only `net_debt`.
-  Damodaran's own sheet then subtracts minority interest, adds cash, non-operating
-  assets and options, and divides by diluted shares. None of that is modelled, so a
-  per-share figure here is an operating-asset value, not a defensible share price.
-- **The DCF is therefore unvalidated.** The cost of capital is verified to 0.0000bp
-  against Damodaran; no per-share output has been checked against an independent
-  valuation, and with the bridge missing it could not be.
+- **The DCF bridge now exists** (§ The EV → equity bridge) and is verified against
+  Damodaran's Zomato sheet to 1e-6. What remains: **auto-populating it from XBRL**.
+  `NonControllingInterest` and `InvestmentsAccountedForUsingEquityMethod` are in the
+  filings but not mapped in `concall-intelligence`, so they must be passed by hand.
+  Options, non-operating assets and failure probability are never inferable from the
+  XBRL at all.
+- **The DCF is validated only at the bridge.** `parity` covers the failure adjustment
+  and the EV→equity walk. The *terminal value* is not reproduced — its numerator is
+  not any single visible cell — so a per-share figure is exact given the present
+  values fed in, not given the cash-flow forecast.
 
 `docs/HANDOFF.md` has the full state, the traps, and where to pick up.
 

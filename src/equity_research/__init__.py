@@ -25,6 +25,7 @@ from equity_research.beta import (
     relever_beta,
     unlever_beta,
 )
+from equity_research.bridge import BridgeError, EquityBridge
 from equity_research.capital import (
     STATUTORY_TAX_RATE_INDIA,
     CostOfDebt,
@@ -109,11 +110,13 @@ __all__ = [
     "STATUTORY_TAX_RATE_INDIA",
     "AssumptionsMissing",
     "Beta",
+    "BridgeError",
     "CostOfDebt",
     "CountryERP",
     "DCFError",
     "DCFResult",
     "DriftReport",
+    "EquityBridge",
     "GSecYield",
     "GlobalBeta",
     "GlobalBetaError",

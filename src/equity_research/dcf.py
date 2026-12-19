@@ -33,6 +33,8 @@ from dataclasses import dataclass
 
 from concall_intel.schemas.financials import FinancialPeriod
 
+from equity_research.bridge import EquityBridge
+
 #: A DCF cannot run without at least this many months of cash-flow history.
 MIN_MONTHS = 12
 
@@ -170,6 +172,7 @@ def discounted_cash_flow(
     net_debt: float = 0.0,
     shares: float | None = None,
     cyclical: bool = False,
+    bridge: EquityBridge | None = None,
 ) -> DCFResult:
     """Value a business on its free cash flow to the firm.
 
@@ -178,6 +181,12 @@ def discounted_cash_flow(
     terminal value uses ``terminal_growth`` in perpetuity.
 
     ``risk_free`` is the clean rate, used only to bound ``terminal_growth``.
+
+    **``net_debt`` alone is only right for a simple company.** It subtracts debt net
+    of cash and nothing else, so it ignores minority interests, non-operating
+    holdings and - most importantly for Indian tech and consumer names - the option
+    pool. Pass a :class:`~equity_research.bridge.EquityBridge` via ``bridge`` to walk
+    the full bridge; ``net_debt`` then serves as the fallback when no bridge is given.
 
     Raises :class:`DCFError` for a growth rate above the risk-free anchor, a WACC at
     or below terminal growth (the perpetuity diverges), or a non-positive base.
@@ -211,9 +220,25 @@ def discounted_cash_flow(
     terminal = nominal[-1] * (1 + terminal_growth) / (wacc - terminal_growth)
     terminal_present = terminal / (1 + wacc) ** years
 
-    enterprise = sum(projected) + terminal_present
-    equity = enterprise - net_debt
-    per_share = equity / shares if shares else None
+    discounted = sum(projected)
+
+    if bridge is not None:
+        # The full bridge: failure adjustment, then debt, minorities, cash,
+        # non-operating items, and the option claim.
+        enterprise = bridge.operating_value(discounted, terminal_present)
+        equity = bridge.common_equity(enterprise)
+        per_share = bridge.value_per_share(enterprise, shares) if shares else None
+        notes = bridge.unpriced_notes()
+        warning = "; ".join(notes) if notes else None
+    else:
+        enterprise = discounted + terminal_present
+        equity = enterprise - net_debt
+        per_share = equity / shares if shares else None
+        warning = None
+
+    if cyclical:
+        cyclical_note = CyclicalWarning().message
+        warning = f"{warning}; {cyclical_note}" if warning else cyclical_note
 
     return DCFResult(
         enterprise_value=enterprise,
@@ -225,7 +250,7 @@ def discounted_cash_flow(
         terminal_growth=terminal_growth,
         years=years,
         base_fcff=base_fcff,
-        warning=CyclicalWarning().message if cyclical else None,
+        warning=warning,
     )
 
 

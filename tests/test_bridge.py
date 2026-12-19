@@ -1,0 +1,199 @@
+"""Parity with Damodaran's Zomato IPO sheet.
+
+Starting from the two present values the sheet reports, the bridge must reproduce its
+per-share figure of 40.7881 to the paisa. Those inputs are read from cells:
+
+    PV of ten years of FCFF   50,979.90   (r24)
+    PV of terminal value     225,869.40   (r23)
+    failure probability           0.10    (r26)
+    proceeds if failure      138,424.65   (r27)
+    debt                       1,534.63   (r29)
+    minority interest             57.09   (r30)
+    cash                      15,332.03   (r31)
+    IPO proceeds              90,000.00   (r32)
+    non-operating assets      30,627.67   (r33)
+    options                   73,244.53   (r35)
+    shares (millions)          7,946.68   (r37)
+    per share                     40.79   (r38)
+
+The terminal value's *construction* is deliberately not reproduced: its numerator is
+not any single visible cell, so the present value is an input here.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from equity_research.bridge import BridgeError, EquityBridge
+
+PV_CASH_FLOWS = 50_979.895627080543
+PV_TERMINAL = 225_869.39978409701
+
+ZOMATO = EquityBridge(
+    debt=1_534.63,
+    cash=15_332.03,
+    minority_interest=57.09,
+    non_operating_assets=30_627.67,
+    ipo_proceeds=90_000.00,
+    options_value=73_244.525774791095,
+    failure_probability=0.10,
+    distress_proceeds=138_424.64770558878,
+)
+
+SHARES = 7_946.6842857142856
+EXPECTED_PER_SHARE = 40.788116554286042
+
+
+# -- the parity test --------------------------------------------------------
+
+def test_reproduces_damodaran_per_share_to_the_paisa():
+    operating = ZOMATO.operating_value(PV_CASH_FLOWS, PV_TERMINAL)
+    per_share = ZOMATO.value_per_share(operating, SHARES)
+    assert per_share == pytest.approx(EXPECTED_PER_SHARE, abs=1e-6)
+
+
+def test_intermediate_steps_match_the_sheet():
+    """A wrong intermediate can still land on the right per-share by luck."""
+    operating = ZOMATO.operating_value(PV_CASH_FLOWS, PV_TERMINAL)
+    assert operating == pytest.approx(263_006.83064061869, abs=0.01)
+    assert ZOMATO.equity_value(operating) == pytest.approx(397_374.81064061867, abs=0.01)
+    assert ZOMATO.common_equity(operating) == pytest.approx(324_130.28486582759, abs=0.01)
+
+
+def test_failure_adjustment_is_applied_at_the_right_stage():
+    """It adjusts the operating value, not the equity value."""
+    unadjusted = PV_CASH_FLOWS + PV_TERMINAL
+    expected = 0.9 * unadjusted + 0.1 * 138_424.64770558878
+    assert ZOMATO.operating_value(PV_CASH_FLOWS, PV_TERMINAL) == pytest.approx(
+        expected, abs=0.01
+    )
+    assert expected == pytest.approx(263_006.83, abs=0.01)
+
+
+# -- the bridge in isolation ------------------------------------------------
+
+def test_zero_defaults_reproduce_a_plain_net_debt_model():
+    """A mature unlevered company needs no bridge items at all."""
+    plain = EquityBridge(debt=100.0, cash=40.0)
+    assert plain.operating_value(1_000.0, 0.0) == pytest.approx(1_000.0)
+    assert plain.equity_value(1_000.0) == pytest.approx(940.0)
+    assert plain.common_equity(1_000.0) == pytest.approx(940.0)
+
+
+def test_an_empty_bridge_is_the_identity():
+    identity = EquityBridge()
+    assert identity.operating_value(500.0, 100.0) == pytest.approx(600.0)
+    assert identity.common_equity(600.0) == pytest.approx(600.0)
+
+
+def test_minority_interest_reduces_the_parent_claim():
+    """A conglomerate's minority stake is not the parent shareholders' money."""
+    with_minority = EquityBridge(minority_interest=200.0)
+    without = EquityBridge()
+    assert with_minority.equity_value(1_000.0) == pytest.approx(
+        without.equity_value(1_000.0) - 200.0
+    )
+
+
+def test_non_operating_assets_add_to_the_claim():
+    with_holdings = EquityBridge(non_operating_assets=150.0)
+    assert with_holdings.equity_value(1_000.0) == pytest.approx(1_150.0)
+
+
+def test_options_dilute_the_common_shareholders():
+    """ESOPs matter enormously for Indian tech names; they are subtracted."""
+    diluted = EquityBridge(options_value=300.0)
+    assert diluted.common_equity(1_000.0) == pytest.approx(700.0)
+    assert diluted.has_options is True
+
+
+def test_no_failure_adjustment_leaves_the_value_untouched():
+    no_distress = EquityBridge()
+    assert no_distress.operating_value(1_000.0, 0.0) == pytest.approx(1_000.0)
+
+
+def test_failure_adjustment_interpolates_towards_distress_value():
+    risky = EquityBridge(failure_probability=0.25, distress_proceeds=200.0)
+    assert risky.operating_value(1_000.0, 0.0) == pytest.approx(
+        0.75 * 1_000.0 + 0.25 * 200.0
+    )
+
+
+# -- refusals ---------------------------------------------------------------
+
+def test_zero_shares_is_refused():
+    with pytest.raises(BridgeError, match="shares must be positive"):
+        EquityBridge().value_per_share(1_000.0, 0.0)
+
+
+def test_negative_shares_is_refused():
+    with pytest.raises(BridgeError, match="shares must be positive"):
+        EquityBridge().value_per_share(1_000.0, -5.0)
+
+
+def test_a_probability_above_one_is_refused():
+    with pytest.raises(BridgeError, match="not a probability"):
+        EquityBridge(failure_probability=1.5)
+
+
+def test_a_negative_bridge_item_is_refused():
+    with pytest.raises(BridgeError, match="must not be negative"):
+        EquityBridge(debt=-1.0)
+
+
+
+# -- through discounted_cash_flow ------------------------------------------
+
+def test_the_dcf_uses_the_bridge_when_given_one():
+    """Options must reduce the per-share figure, not be silently ignored."""
+    from equity_research.bridge import EquityBridge
+    from equity_research.dcf import discounted_cash_flow
+
+    common = {
+        "base_fcff": 100.0, "wacc": 0.10, "terminal_growth": 0.05,
+        "risk_free": 0.06, "years": 5, "shares": 10.0,
+    }
+    plain = discounted_cash_flow(**common)
+    with_options = discounted_cash_flow(
+        **common, bridge=EquityBridge(options_value=50.0)
+    )
+    assert with_options.value_per_share < plain.value_per_share
+    assert with_options.value_per_share == pytest.approx(
+        plain.value_per_share - 5.0
+    )
+
+
+def test_the_dcf_warns_when_options_were_not_priced():
+    """An agent must be able to tell 0 from 'nobody looked'."""
+    from equity_research.bridge import EquityBridge
+    from equity_research.dcf import discounted_cash_flow
+
+    result = discounted_cash_flow(
+        base_fcff=100.0, wacc=0.10, terminal_growth=0.05, risk_free=0.06,
+        years=5, shares=10.0, bridge=EquityBridge(debt=20.0, cash=10.0),
+    )
+    assert result.warning is not None
+    assert "ESOP" in result.warning
+
+
+def test_net_debt_still_works_without_a_bridge():
+    """Backwards compatibility: mature companies need no bridge."""
+    from equity_research.dcf import discounted_cash_flow
+
+    result = discounted_cash_flow(
+        base_fcff=100.0, wacc=0.10, terminal_growth=0.05, risk_free=0.06,
+        years=5, shares=10.0, net_debt=100.0,
+    )
+    assert result.warning is None
+    assert result.value_per_share == pytest.approx((result.enterprise_value - 100.0) / 10.0)
+
+def test_unpriced_items_are_reported_rather_than_silent():
+    """A zero options value must not read as 'this company has no options'."""
+    notes = " ".join(EquityBridge().unpriced_notes())
+    assert "ESOP" in notes
+    assert "non_operating_assets" in notes
+    assert "failure_probability" in notes
+
+
+def test_a_fully_populated_bridge_has_nothing_to_flag():
+    assert ZOMATO.unpriced_notes() == ()
