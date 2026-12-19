@@ -1,0 +1,284 @@
+"""A FCFF discounted cash flow, with the India-specific guards.
+
+Three things here are easy to get wrong on Indian filings, and all three are
+handled explicitly rather than assumed away.
+
+**Cash flow is semi-annual, and the span label lies.** Q1 and Q3 filings carry no
+cash-flow statement at all, so a four-quarter TTM sum yields ``None``. Worse, every
+period reports ``statement_months = 3`` while the cash-flow figures are cumulative:
+
+    2025-03-31  cfo =  4,299cr   <- full year, span 12
+    2025-09-30  cfo = 27,888cr   <- half year, span 6
+    2026-03-31  cfo = 75,456cr   <- full year, span 12
+    2026-09-30  cfo = 29,062cr   <- half year, span 6
+
+Summing "the last two periods" therefore adds a half year to a full year and
+produces a number roughly 2x too large. The window is built from
+``months_for(field)``, which does carry the truth, and scaled to exactly 12 months.
+
+**Terminal growth cannot exceed the clean risk-free rate.** A perpetual growth rate
+above the long-run nominal rate the currency supports implies the company eventually
+becomes the whole economy. In INR terms the ceiling is the clean rate (§RiskFree),
+not the raw G-Sec yield.
+
+**Banks and NBFCs cannot be valued this way.** For a lender, debt is raw material
+rather than financing, so capex, working capital and WACC all lose their meaning.
+That is refused outright. Cyclicals are only warned about, since a DCF still works
+with mid-cycle margins - blocking them would be over-correction.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from concall_intel.schemas.financials import FinancialPeriod
+
+#: A DCF cannot run without at least this many months of cash-flow history.
+MIN_MONTHS = 12
+
+#: Terminal growth must not exceed the clean risk-free rate; see the module docstring.
+MAX_TERMINAL_YEARS = 10
+
+
+class DCFError(ValueError):
+    """The inputs cannot support a DCF, and a number would be misleading."""
+
+
+class UnsupportedBusiness(DCFError):
+    """Banks and NBFCs, whose FCFF is meaningless rather than merely awkward."""
+
+
+@dataclass(frozen=True)
+class CyclicalWarning:
+    """A DCF still runs, but the margin should be a mid-cycle one."""
+
+    message: str = (
+        "cyclical business: project mid-cycle operating margins rather than recent "
+        "ones, since a trough or peak margin extrapolated for ten years is not a "
+        "forecast"
+    )
+
+
+@dataclass(frozen=True)
+class CashFlowWindow:
+    """Twelve months of a flow line, with the periods it was built from."""
+
+    field: str
+    value: float
+    months: int
+    periods: tuple
+
+    def describe(self) -> str:
+        sources = ", ".join(str(p.period_end) for p in self.periods)
+        return f"{self.field} {self.value:,.0f} over {self.months}m from {sources}"
+
+
+def twelve_months(
+    periods: list[FinancialPeriod], field: str, *, target_months: int = MIN_MONTHS
+) -> CashFlowWindow | None:
+    """The most recent ``target_months`` of a flow line, by reported span.
+
+    Uses :meth:`FinancialPeriod.months_for`, not a count of quarters: the cash-flow
+    statement is cumulative to the half year even when the P&L is quarterly, and the
+    ``statement_months`` attribute names the P&L span.
+
+    A single period covering the whole window is preferred over a sum, because a
+    filed full year is exact and a sum of half years is subject to span rounding.
+    When spans do not land exactly on the target the total is scaled, and the
+    window records that it did so.
+    """
+    ordered = sorted(periods, key=lambda p: p.period_end, reverse=True)
+    total = 0.0
+    months = 0
+    used: list[FinancialPeriod] = []
+
+    for period in ordered:
+        span = period.months_for(field)
+        value = getattr(period, field, None)
+        if span is None or value is None:
+            continue
+        if span == target_months:
+            return CashFlowWindow(field, float(value), span, (period,))
+        total += float(value)
+        months += span
+        used.append(period)
+        if months >= target_months:
+            break
+
+    if months < target_months or not used:
+        return None
+    if months != target_months:
+        total *= target_months / months
+    return CashFlowWindow(field, total, target_months, tuple(used))
+
+
+@dataclass(frozen=True)
+class DCFResult:
+    """Enterprise and equity value, with every assumption that produced them."""
+
+    enterprise_value: float
+    equity_value: float
+    value_per_share: float | None
+    terminal_value: float
+    terminal_share: float
+    wacc: float
+    terminal_growth: float
+    years: int
+    base_fcff: float
+    warning: str | None = None
+
+    def describe(self) -> str:
+        per_share = (
+            f"{self.value_per_share:,.2f}" if self.value_per_share is not None else "n/a"
+        )
+        note = f" [{self.warning}]" if self.warning else ""
+        return (
+            f"EV {self.enterprise_value:,.0f} -> equity {self.equity_value:,.0f} "
+            f"-> {per_share}/share; WACC {self.wacc:.2%}, g {self.terminal_growth:.2%}, "
+            f"terminal is {self.terminal_share:.0%} of value{note}"
+        )
+
+
+def check_terminal_growth(terminal_growth: float, risk_free: float) -> None:
+    """Refuse a perpetual growth rate the currency cannot support.
+
+    The ceiling is the **clean** risk-free rate. Growing faster than that forever
+    implies the company outgrows the economy it sells into, which is arithmetically
+    possible only for a firm that eventually becomes the whole economy.
+    """
+    if terminal_growth < 0:
+        raise DCFError(
+            f"terminal growth {terminal_growth!r} is negative; a perpetuity cannot "
+            "shrink forever"
+        )
+    if terminal_growth > risk_free:
+        raise DCFError(
+            f"terminal growth {terminal_growth:.2%} exceeds the risk-free rate "
+            f"{risk_free:.2%}; a perpetuity growing faster than the discount "
+            "anchor outgrows the economy it sells into. Cap it at or below Rf."
+        )
+
+
+def discounted_cash_flow(
+    *,
+    base_fcff: float,
+    wacc: float,
+    terminal_growth: float,
+    risk_free: float,
+    years: int = MAX_TERMINAL_YEARS,
+    growth_rate: float = 0.0,
+    net_debt: float = 0.0,
+    shares: float | None = None,
+    cyclical: bool = False,
+) -> DCFResult:
+    """Value a business on its free cash flow to the firm.
+
+    ``base_fcff`` is the most recent twelve months, from :func:`twelve_months`.
+    ``growth_rate`` applies to each of ``years`` explicit periods, after which the
+    terminal value uses ``terminal_growth`` in perpetuity.
+
+    ``risk_free`` is the clean rate, used only to bound ``terminal_growth``.
+
+    Raises :class:`DCFError` for a growth rate above the risk-free anchor, a WACC at
+    or below terminal growth (the perpetuity diverges), or a non-positive base.
+    """
+    if base_fcff <= 0:
+        raise DCFError(
+            f"base FCFF {base_fcff:,.0f} is not positive; a DCF on negative cash flow "
+            "needs a different model, not a negative enterprise value"
+        )
+    if wacc <= terminal_growth:
+        raise DCFError(
+            f"WACC {wacc:.2%} must exceed terminal growth {terminal_growth:.2%}, or the "
+            "perpetuity has no finite value"
+        )
+    check_terminal_growth(terminal_growth, risk_free)
+    if not 1 <= years <= 40:
+        raise DCFError(f"projection of {years} years is outside 1-40")
+
+    projected = []
+    nominal = []
+    cash = base_fcff
+    for year in range(1, years + 1):
+        cash *= 1 + growth_rate
+        nominal.append(cash)
+        projected.append(cash / (1 + wacc) ** year)
+
+    # The perpetuity starts from the year-`years` cash flow in **nominal** terms.
+    # Using the discounted figure here and dividing by (1+wacc)**years again applies
+    # the discount factor twice, which understated the terminal value by a factor of
+    # (1+wacc)**years - a 25% error at 10% over 5 years.
+    terminal = nominal[-1] * (1 + terminal_growth) / (wacc - terminal_growth)
+    terminal_present = terminal / (1 + wacc) ** years
+
+    enterprise = sum(projected) + terminal_present
+    equity = enterprise - net_debt
+    per_share = equity / shares if shares else None
+
+    return DCFResult(
+        enterprise_value=enterprise,
+        equity_value=equity,
+        value_per_share=per_share,
+        terminal_value=terminal,
+        terminal_share=terminal_present / enterprise if enterprise else 0.0,
+        wacc=wacc,
+        terminal_growth=terminal_growth,
+        years=years,
+        base_fcff=base_fcff,
+        warning=CyclicalWarning().message if cyclical else None,
+    )
+
+
+
+#: Industries where FCFF is meaningless rather than merely awkward. For a lender,
+#: debt is raw material, so capex, working capital and WACC all lose their meaning -
+#: these are valued on FCFE, DDM, or P/B against ROE.
+FINANCIAL_INDUSTRIES = (
+    "banks",
+    "credit services",
+    "insurance",
+    "mortgage",
+    "capital markets",
+)
+
+#: Industries whose cash flow swings with a commodity cycle. A DCF still works, but
+#: only on mid-cycle margins, so these warn rather than being refused.
+CYCLICAL_INDUSTRIES = (
+    "steel",
+    "aluminum",
+    "copper",
+    "oil & gas",
+    "coal",
+    "chemicals",
+    "shipping",
+    "paper",
+    "cement",
+    "mining",
+)
+
+
+def check_business_type(sector: str | None, industry: str | None) -> str | None:
+    """Refuse lenders; warn on cyclicals; otherwise allow.
+
+    Returns the cyclical warning text, or ``None`` when nothing needs saying.
+
+    Matching is on ``industry`` as well as ``sector`` because the sector label is too
+    coarse: Yahoo files both HDFC Bank and Bajaj Finance under "Financial Services",
+    and the second is an NBFC whose loans are equally raw material.
+
+    Raises :class:`UnsupportedBusiness` for a lender. A missing label is allowed
+    through rather than blocked - refusing to value a company because Yahoo lacks
+    metadata would be over-correction.
+    """
+    haystack = f"{sector or ''} {industry or ''}".lower()
+    for name in FINANCIAL_INDUSTRIES:
+        if name in haystack:
+            raise UnsupportedBusiness(
+                f"{industry or sector} is a lender: debt is raw material, not "
+                "financing, so FCFF, capex and WACC are all meaningless. Value it on "
+                "FCFE or a dividend discount model, and check P/B against ROE."
+            )
+    if any(name in haystack for name in CYCLICAL_INDUSTRIES):
+        return CyclicalWarning().message
+    return None
+

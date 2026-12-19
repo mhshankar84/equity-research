@@ -97,6 +97,57 @@ A difference here is **expected** — five years of rates have moved — so the 
 is attribution, not equality. Note it names **beta** as the dominant cause, not the
 rates; LUPIN is simply a lower-beta business than Zomato was.
 
+## DCF, with the Indian-filing guardrails
+
+`discounted_cash_flow()` values a business on FCFF. Three things bite on Indian
+filings and each is handled rather than assumed away:
+
+**Cash flow is semi-annual, and `statement_months` lies.** Q1/Q3 filings carry no
+cash-flow statement, and every period reports `statement_months = 3` while the
+figures are cumulative:
+
+```
+2026-03-31  cfo 75,456cr   <- full year, span 12
+2026-09-30  cfo 29,062cr   <- half year, span 6
+```
+
+Summing the two most recent periods gives ~2× the truth. `twelve_months()` windows
+by `months_for(field)`, which does carry the real span, and prefers a filed full
+year over a sum of halves.
+
+**Terminal growth is capped at the clean risk-free rate.** Above it, the perpetuity
+outgrows the economy the currency represents. The cap is the *clean* rate (5.37%),
+not the G-Sec (7.24%).
+
+**Lenders are refused, cyclicals only warned.** For a bank or NBFC, debt is raw
+material, so capex, working capital and WACC are meaningless — `check_business_type`
+raises. A cyclical (steel, chemicals) still gets valued, but with a
+`mid-cycle margins` warning attached rather than being blocked.
+
+### A bug the closed-form test caught
+
+The first implementation computed the perpetuity from the *present value* of the
+final year's cash flow and discounted it again — applying the discount factor twice.
+That understated LUPIN's value by 75% (Rs 1,769 vs Rs 3,096). A test comparing
+against an independently-derived closed form caught it; nothing else would have,
+because the number stayed plausible.
+
+### The result, and why it needs caution
+
+```
+FCFF 5,491cr   WACC 8.89%   terminal 61-72% of value
+```
+
+| growth | g_term 4% | g_term 5% |
+|---|---|---|
+| 2% | 2,586 | 2,943 |
+| 4% | 2,958 | 3,392 |
+| 6% | 3,395 | 3,920 |
+
+Market price is **2,285**. The model sits above at every assumption, from +13% to
++98%. That is a signal to interrogate the inputs, not a conclusion — in particular
+whether 5.5kcr of FCFF on a 3.07kcr revenue base is the right starting point.
+
 ## Status
 
 All five valuation phases are built, plus peer-relative comparison: sourced

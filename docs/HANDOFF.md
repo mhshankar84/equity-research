@@ -3,9 +3,9 @@
 Everything needed to continue after a chat compaction. Figures here were measured
 against the repos and live data, not recalled.
 
-**Status: 4 of 6 phases done.** Formulas are now **verified** against a published
-valuation (§5). The MCP server does **not** exist yet — it is Phase F, last by
-design.
+**Status: 5 of 6 phases done.** Formulas are **verified** against a published
+valuation (§5), and the DCF exists with its India guardrails. The MCP server does
+**not** exist yet — it is Phase F, the last one.
 
 ---
 
@@ -35,8 +35,8 @@ Two repos matter:
 | **A** | `RiskFree` + clean risk-free rate | ✅ `33472f3` |
 | **C** | λ revenue exposure | ✅ `exposure.py`, 17 tests |
 | **B** | Verification vs Damodaran | ✅ `verification.py`, 11 tests |
-| **D** | DCF + capped terminal growth | ⬜ **next** |
-| **E** | Bottom-up global beta | ⬜ |
+| **D** | DCF + capped terminal growth | ✅ `dcf.py`, 26 tests |
+| **E** | Bottom-up global beta | ⬜ **next** |
 | **F** | MCP server | ⬜ |
 
 Order agreed with the user: **A → C → B → D → E → F**. B sits before D so the cost
@@ -176,20 +176,34 @@ re-verify against the live workbook, re-download from
 fixture — cost of capital is isolated from terminal-value assumptions — but it says
 nothing about DCF mechanics, which is Phase D.
 
-### Phase D — DCF
+### Phase D — DCF ✅ DONE
 
-- `terminal_growth` validated `0 ≤ g ≤ rf_clean`, **raising** above it (user's
-  rule: g cannot exceed the long-run nominal growth the currency supports).
-- **Banks/NBFCs: hard-block FCFF** via `ValuationUnavailable` — debt is raw
-  material, so capex/working-capital/WACC are meaningless. Point to FCFE/DDM + P/B
-  vs ROE.
-- **Cyclicals: warn, do not block** — user's refinement. Set
-  `normalized_margins_recommended` on the result instead of refusing, since DCF
-  works for cyclicals with mid-cycle margins.
-- Governance / illiquid small-caps: CAPM prices market risk only, so an explicit
-  margin-of-safety is the user's stated remedy. Not built; documented.
+Built as `dcf.py`: `twelve_months()`, `discounted_cash_flow()`,
+`check_terminal_growth()`, `check_business_type()`.
 
-### Phase E — bottom-up beta
+**The cash-flow window is the non-obvious part.** Indian filings report cash flow
+semi-annually while `statement_months` says 3 for every period, so a naive sum of the
+two most recent periods doubles the truth. `twelve_months()` windows by
+`months_for(field)` and prefers a filed full year over summed halves. Tests use the
+real LUPIN pattern (annual at Q4, half-year at Q2, absent at Q1/Q3).
+
+**A 75% bug the closed-form test caught.** The first version built the perpetuity
+from the *present value* of the final year and discounted again — double-counting the
+factor. LUPIN read Rs 1,769/share instead of 3,096. Nothing but a comparison against
+an independently derived formula would have found it; the number was plausible.
+
+**Guards:** `terminal_growth > rf_clean` raises; `wacc <= terminal_growth` raises;
+negative FCFF raises. Banks/NBFCs raise `UnsupportedBusiness`; cyclicals return a
+`mid-cycle margins` warning. Missing Yahoo metadata is allowed through rather than
+blocked — over-correction.
+
+**Open concern for the next session:** LUPIN's DCF lands **above** market at every
+growth assumption (Rs 2,586–4,538 vs 2,285), with terminal value 61–72% of total.
+That is not obviously wrong, but the starting FCFF (5,491cr on 3.07kcr of revenue)
+deserves interrogation before the number is trusted. A DCF that only ever says
+"undervalued" is usually an input problem.
+
+### Phase E — bottom-up beta (next)
 
 - `global_beta()`: global industry peers → unlever → median → relever at Indian
   D/E and 25.17% tax.
@@ -261,8 +275,9 @@ because none exists yet (Phase D).
 
 1. Read this file, then `README.md`, then `assumptions.toml`.
 2. `cd ~/github/equity-research && ./.venv/bin/python -m pytest tests/ -q`
-   — expect **134 passed, 6 deselected**.
+   — expect **160 passed, 6 deselected**.
 3. Confirm both repos are level with their remotes.
-4. Start **Phase D** (§7): `dcf.py` with `terminal_growth` capped at `rf_clean`,
-   banks hard-blocked from FCFF, cyclicals warned.
+4. Start **Phase E** (§7): `global_beta()` — global peers, explicit ticker
+   normalisation, raise below 5 resolved peers, report local vs bottom-up spread.
+5. Then **Phase F**, the MCP server, whose schemas can now be final.
 
