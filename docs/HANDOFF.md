@@ -271,12 +271,44 @@ LUPIN (0.109) is flagged weak and TCS (0.245) is not.
 
 ## 8. Loose ends and open questions
 
+**Automated λ is not possible from this XBRL — verified, not assumed.** The
+suggestion was to read Ind AS 108 geographic segment revenue from the XBRL instance.
+Probed across four companies (LUPIN, TCS, RELIANCE, HINDUNILVR), the filings carry
+**business** segments only, never geographic:
+
+| Company | Reportable segments (from the filing) | Geographic revenue tags |
+|---|---|---|
+| LUPIN | `a) Pharmaceuticals`, `b) Others` | **none** |
+| TCS | `Banking, Financial Services and Insurance` | **none** |
+| RELIANCE | `Oil to Chemicals (O2C)` | **none** |
+| HINDUNILVR | `Home Care` | **none** |
+
+The single geographic-looking element is
+`AdjustmentsForUnrealisedForeignExchangeLossesGains`, an FX adjustment unrelated to
+revenue. There is one `SegmentRevenue` fact per filing and no domestic/outside-India
+split.
+
+So λ stays user-supplied, which is why `RevenueExposure` warns when defaulted. To
+automate it later, the source would have to be the **annual report PDF or its own
+XBRL**, not the integrated-filing instance this package reads. Options, in order of
+effort:
+
+1. Manual λ from the annual report's geographic note (what the code supports today).
+2. Parse the annual-report XBRL, which does carry Ind AS 108 geographic
+   disaggregation — a different document from the quarterly integrated filing. Note
+   that `financials.list_financial_filings` returns only `Integrated Filing-
+   Financials` and `Integrated Filing- Governance`, so this needs a different NSE
+   endpoint or the annual report itself; it is not a small change.
+3. Derive λ from a filing *proxy* such as export incentives or FX gains, which is
+   inferential and should not be presented as disclosed data.
+
 **Open decisions the user has not yet answered:**
 
 1. Whether Phase F should be narrowed to the three ready tools now, or wait until
-   D/E land. (Asked; no answer yet.)
+   D/E land. (Asked; no answer — superseded, all five are built.)
 2. Which exact Damodaran valuation to match in Phase B — Zomato is the default
    because the workbook is verified downloadable.
+
 
 **Known loose ends in the code:**
 
