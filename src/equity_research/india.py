@@ -25,7 +25,11 @@ computed with the default is using the wrong country's rate.
 
 from __future__ import annotations
 
+import warnings
+
 from equity_research.assumptions import RiskFree
+from equity_research.exposure import DOMESTIC, RevenueExposure
+from equity_research.sources import CountryERP
 
 #: Yahoo appends ``.NS`` for NSE and ``.BO`` for BSE. FinanceToolkit passes the
 #: ticker straight through to Yahoo, so an NSE symbol must carry the suffix or the
@@ -37,14 +41,6 @@ BSE_SUFFIX = ".BO"
 #: ``SPY``, whose betas say nothing about an Indian stock's sensitivity to the
 #: Indian market.
 NIFTY_50 = "^NSEI"
-
-#: India 10-year G-Sec yield, as of 2026-12-18.
-#:
-#: This is a *pinned reference value*, not a live feed. No free source is wired up
-#: (Yahoo's ``IN10Y`` symbols all return empty), so the caller should pass a current
-#: rate where it matters. It exists so the default is at least the right country's
-#: number rather than the US 10Y.
-INDIA_10Y_G_SEC = 0.0690
 
 #: The closest thing FinanceToolkit will accept. Its options are US Treasury and
 #: euro-area maturities only, so an Indian rate cannot be named - the caller must
@@ -86,8 +82,9 @@ def toolkit_kwargs(
 def india_capm(
     *,
     beta: float,
-    equity_risk_premium: float,
+    equity_risk_premium: float | CountryERP,
     risk_free: RiskFree | float,
+    exposure: RevenueExposure | None = None,
     assume_clean: bool = False,
 ) -> float:
     """CAPM cost of equity in INR terms.
@@ -99,10 +96,20 @@ def india_capm(
     ``risk_free`` should be a :class:`RiskFree`, whose clean/raw split is what keeps
     the sovereign default spread from being counted twice. **A raw G-Sec yield is
     not a risk-free rate**: using 7.24% where the clean rate is 5.37% overstated
-    LUPIN's cost of equity by 1.90 percentage points.
+    LUPIN's cost of equity by 1.87 percentage points.
 
-    A bare ``float`` is refused unless ``assume_clean=True``, because a rate in this
-    range is unverifiable by inspection - 5.37% and 7.24% both look like rates.
+    ``equity_risk_premium`` should be the :class:`CountryERP` from
+    :func:`equity_research.sources.fetch_erp`, so the country premium can be scaled
+    by ``exposure`` independently of the mature market premium.
+
+    **Passing a plain float disables the exposure adjustment**, because the split
+    between mature and country premium is no longer recoverable - the whole premium
+    is then treated as unscalable. That is correct only for a fully domestic
+    company; :class:`RevenueExposure` with a lambda below 1 needs the decomposition.
+
+    ``exposure`` defaults to full domestic exposure (lambda = 1) with a warning,
+    since Indian geographic revenue segments are not available from the exchange
+    XBRL and assuming an exporter is domestic overstates its cost of equity.
 
     Returns a decimal, e.g. 0.13 for 13%.
     """
@@ -119,7 +126,29 @@ def india_capm(
             "G-Sec yield here double-counts India's sovereign risk: clean it by "
             "subtracting the default spread (see RiskFree.from_gsec)."
         )
-    return rate + beta * equity_risk_premium
+
+    if isinstance(equity_risk_premium, CountryERP):
+        scaling = _resolve_exposure(exposure)
+        premium = equity_risk_premium.mature_market + (
+            equity_risk_premium.country_risk * scaling.lambda_
+        )
+    else:
+        premium = float(equity_risk_premium)
+
+    return rate + beta * premium
+
+
+def _resolve_exposure(exposure: RevenueExposure | None) -> RevenueExposure:
+    """Default to fully domestic, but say so."""
+    if exposure is None:
+        warnings.warn(
+            "india_capm assumed full Indian revenue exposure (lambda = 1.0). For an "
+            "exporter this overstates the cost of equity; pass a RevenueExposure "
+            "built from its geographic segments.",
+            stacklevel=3,
+        )
+        return DOMESTIC
+    return exposure
 
 
 def wacc(

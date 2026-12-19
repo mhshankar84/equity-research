@@ -3,7 +3,7 @@
 Everything needed to continue after a chat compaction. Figures here were measured
 against the repos and live data, not recalled.
 
-**Status: 2 of 6 phases done.** The MCP server does **not** exist yet — it is
+**Status: 3 of 6 phases done.** The MCP server does **not** exist yet — it is
 Phase F, last by design.
 
 ---
@@ -32,8 +32,8 @@ Two repos matter:
 | Phase | What | State |
 |---|---|---|
 | **A** | `RiskFree` + clean risk-free rate | ✅ `33472f3` |
-| **C** | λ revenue exposure | ⬜ **next** |
-| **B** | Verification vs Damodaran | ⬜ |
+| **C** | λ revenue exposure | ✅ `exposure.py`, 17 tests |
+| **B** | Verification vs Damodaran | ⬜ **next** |
 | **D** | DCF + capped terminal growth | ⬜ |
 | **E** | Bottom-up global beta | ⬜ |
 | **F** | MCP server | ⬜ |
@@ -133,20 +133,26 @@ Each was found by running code against live data, and each has a test.
 
 ## 7. Next phases, with decisions already made
 
-### Phase C — λ revenue exposure (next)
+### Phase C — λ revenue exposure ✅ DONE
 
-**Why:** the ERP's country premium (2.845%) applies in full only to a fully
-domestic business. TCS earns mostly abroad; HDFC Bank is ~100% domestic.
+Built as `exposure.py`: `RevenueExposure(lambda_, source, breakdown)` with
+`from_breakdown({region: share})`. `india_capm` now takes
+`equity_risk_premium: float | CountryERP` and `exposure: RevenueExposure | None`.
 
-- `lambda_: float = 1.0` on `india_capm`, applied as `crp × λ` — but **loudly
-  warned when defaulted**, since 1.0 is an assumption, not a fact.
-- `RevenueExposure` accepting **either** a direct `lambda_` float **or**
-  `{country: revenue_share}` (user chose the extensible form).
-- **Do not** scrape Yahoo `revenueByRegion`: coverage for NSE names is sparse and
-  stale. User's instruction: manual override with a loud default of 1.0.
-- Formula: `Ke = Rf_clean + β × [mature_premium + (crp × λ)]`.
+Verified: TCS at λ=0.05 gives Ke 9.12% against 11.44% domestic (−2.32pp).
 
-### Phase B — verification (after C, before D)
+**Decisions embodied:**
+- λ scales the **country premium only**, never the mature premium.
+- A plain `float` ERP **disables** scaling (split unrecoverable) — tested.
+- Omitting `exposure` warns and assumes 1.0.
+- No Yahoo `revenueByRegion` scraping: manual only, per the user's instruction.
+- `INDIA_10Y_G_SEC` deleted; no longer exported.
+
+**To pick up here:** the λ *values* are user-supplied. An XBRL segment parser
+would be the honest source, but the exchange XBRL read here does not carry
+geographic splits.
+
+### Phase B — verification (next)
 
 Two tiers, user-specified:
 
@@ -217,8 +223,8 @@ them as expected, not as bugs.
 
 **Known loose ends in the code:**
 
-- `INDIA_10Y_G_SEC = 0.0690` in `india.py` is now **orphaned** — `india_capm` no
-  longer defaults to it. Still exported from `__init__`. Delete in Phase C.
+- `INDIA_10Y_G_SEC` was deleted in Phase C. Any external code importing it will
+  break; it had no consumers inside either repo.
 - `concall-intelligence/docs/EXTRACTION_PLAN.md` still says "pass an India G-Sec
   rate" for WACC. That advice is now **incomplete** — the G-Sec must first be
   cleaned of the default spread, per §3. Worth a one-line correction there when
@@ -249,9 +255,8 @@ but Phase B is what proves they are *right* rather than merely coherent.
 
 1. Read this file, then `README.md`, then `assumptions.toml`.
 2. `cd ~/github/equity-research && ./.venv/bin/python -m pytest tests/ -q`
-   — expect **106 passed, 6 deselected**.
+   — expect **123 passed, 6 deselected**.
 3. Confirm both repos are level with their remotes.
-4. Start **Phase C** (§7): add `lambda_` to `india_capm` with a loud default, and a
-   `RevenueExposure` type accepting either a float or `{country: share}`.
-5. Delete the orphaned `INDIA_10Y_G_SEC` while in that file.
+4. Start **Phase B** (§7): verification against Damodaran's Zomato workbook, in
+   the two tiers — exact parity to 1–2 bps, then a live-drift attribution table.
 

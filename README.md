@@ -31,6 +31,40 @@ WACC             before 10.37%  ->  after 8.89%   (-1.48pp)
 `raw - default_spread != clean`. `india_capm` refuses a bare float unless
 `assume_clean=True`, because 5.37% and 7.24% are indistinguishable by inspection.
 
+## Revenue exposure (λ)
+
+The country premium applies in full only to a domestic business. TCS earns most of
+its revenue abroad, so charging it India's whole 2.85% country risk overstates its
+cost of equity. `RevenueExposure` scales **the country premium only** — the mature
+market premium is not India-specific:
+
+```
+Ke = Rf_clean + β × [mature_premium + (country_premium × λ)]
+```
+
+Live, same sourced rates, illustrative splits:
+
+| | λ | Ke |
+|---|---|---|
+| LUPIN, assumed domestic | 1.00 | 9.63% |
+| LUPIN, 40% India | 0.40 | 8.61% (−1.03pp) |
+| TCS, assumed domestic | 1.00 | 11.44% |
+| TCS, 5% India | 0.05 | 9.12% (−2.32pp) |
+
+**There is no automatic λ.** Indian geographic revenue segments are not in the
+exchange XBRL, and Yahoo's regional breakdown is sparse and stale for NSE names.
+Omitting `exposure` warns and assumes 1.0. Build one from segments where you have
+them:
+
+```python
+from equity_research import RevenueExposure
+
+exposure = RevenueExposure.from_breakdown({"India": 5, "US": 55, "Europe": 30, "RoW": 10})
+```
+
+Passing a plain `float` ERP disables the adjustment, because the mature/country
+split is then unrecoverable — the docstring says so, and a test pins it.
+
 ## Status
 
 All five valuation phases are built, plus peer-relative comparison: sourced

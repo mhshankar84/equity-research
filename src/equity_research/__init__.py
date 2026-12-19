@@ -32,8 +32,8 @@ from equity_research.capital import (
     cost_of_debt,
     tax_profile,
 )
+from equity_research.exposure import DOMESTIC, RevenueExposure
 from equity_research.india import (
-    INDIA_10Y_G_SEC,
     NIFTY_50,
     india_capm,
     toolkit_kwargs,
@@ -70,7 +70,7 @@ from equity_research.valuation import (
 __all__ = [
     "CCIL_URL",
     "DAMODARAN_URL",
-    "INDIA_10Y_G_SEC",
+    "DOMESTIC",
     "MIN_PEERS",
     "MULTIPLES",
     "NIFTY_50",
@@ -85,6 +85,7 @@ __all__ = [
     "MultipleComparison",
     "PeerBeta",
     "PeerSetError",
+    "RevenueExposure",
     "SourceUnavailable",
     "TaxProfile",
     "ValuationUnavailable",
