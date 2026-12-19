@@ -65,6 +65,38 @@ exposure = RevenueExposure.from_breakdown({"India": 5, "US": 55, "Europe": 30, "
 Passing a plain `float` ERP disables the adjustment, because the mature/country
 split is then unrecoverable — the docstring says so, and a test pins it.
 
+## Verified against a published valuation
+
+`verification.py` checks our formulas against Damodaran's **Zomato IPO**
+cost-of-capital worksheet, which publishes both inputs and outputs.
+
+**Tier 1 — exact parity.** His inputs into our engine:
+
+```
+Ke    10.272857%  vs his 10.272857%   (-0.0000bp)
+WACC  10.252490%  vs his 10.252518%   (-0.0027bp)
+```
+
+Both far inside a 2bp tolerance. The tiny WACC residual is his own weight
+rounding (his weights sum to 1.0000044, not 1.0), not a formula difference.
+Three tests prove the parity test isn't vacuous: a wrong Rf, beta or ERP each
+breaks it.
+
+**Tier 2 — drift attribution.** Our 2026 inputs against his 2021 case:
+
+```
+our Ke 9.633% vs reference 10.273% (-64bp); inputs by movement:
+  levered beta           60.20%  vs 90.61%   (-3040.9bp)
+  tax rate               25.17%  vs 30.00%   ( -483.0bp)
+  pre-tax cost of debt    7.99%  vs  5.96%   ( +203.0bp)
+  risk-free rate          5.37%  vs  4.25%   ( +112.4bp)
+  equity risk premium     7.08%  vs  6.65%   (  +42.8bp)
+```
+
+A difference here is **expected** — five years of rates have moved — so the point
+is attribution, not equality. Note it names **beta** as the dominant cause, not the
+rates; LUPIN is simply a lower-beta business than Zomato was.
+
 ## Status
 
 All five valuation phases are built, plus peer-relative comparison: sourced

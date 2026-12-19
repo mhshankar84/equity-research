@@ -3,8 +3,9 @@
 Everything needed to continue after a chat compaction. Figures here were measured
 against the repos and live data, not recalled.
 
-**Status: 3 of 6 phases done.** The MCP server does **not** exist yet — it is
-Phase F, last by design.
+**Status: 4 of 6 phases done.** Formulas are now **verified** against a published
+valuation (§5). The MCP server does **not** exist yet — it is Phase F, last by
+design.
 
 ---
 
@@ -33,8 +34,8 @@ Two repos matter:
 |---|---|---|
 | **A** | `RiskFree` + clean risk-free rate | ✅ `33472f3` |
 | **C** | λ revenue exposure | ✅ `exposure.py`, 17 tests |
-| **B** | Verification vs Damodaran | ⬜ **next** |
-| **D** | DCF + capped terminal growth | ⬜ |
+| **B** | Verification vs Damodaran | ✅ `verification.py`, 11 tests |
+| **D** | DCF + capped terminal growth | ⬜ **next** |
 | **E** | Bottom-up global beta | ⬜ |
 | **F** | MCP server | ⬜ |
 
@@ -152,24 +153,28 @@ Verified: TCS at λ=0.05 gives Ke 9.12% against 11.44% domestic (−2.32pp).
 would be the honest source, but the exchange XBRL read here does not carry
 geographic splits.
 
-### Phase B — verification (next)
+### Phase B — verification ✅ DONE
 
-Two tiers, user-specified:
+Built as `verification.py`: `parity_check()` (Tier 1) and `drift_report()` (Tier 2).
+The reference case is `DAMODARAN_ZOMATO`, hard-coded from the workbook.
 
-1. **Exact parity.** Feed Damodaran's *snapshot inputs*, assert Ke and WACC within
-   **1–2 bps**. Catches formula errors.
-2. **Live drift.** Our fetched inputs vs his published case, emitting a
-   line-by-line attribution table (Rf Δ, ERP Δ, β Δ). Catches stale data.
+**Tier 1 result: MATCH.** Ke −0.0000bp, WACC −0.0027bp, both inside a 2bp
+tolerance. The WACC residual is Damodaran's own weight rounding (his weights sum to
+1.0000044), not a formula difference. Three tests assert a wrong Rf, beta or ERP
+each *break* parity, so the check cannot pass vacuously.
 
-**Fixture is already downloaded and verified:** `/tmp/ZomatoIPO.xlsx` (180KB, from
-`http://www.stern.nyu.edu/~adamodar/pc/blog/ZomatoIPO.xlsx`). Sheets that matter:
-`Input sheet`, `Cost of capital worksheet`, `Country equity risk premiums`,
-`Industry Average Beta (Global)`, `Answer keys`. Its worksheet independently
-confirms Phase A — it has an explicit "Adj. Default Spread" line.
+**Tier 2 result:** our 2026 inputs vs his 2021 case differ by −64bp on Ke, and the
+attribution names **beta** (−3041bp) as the dominant cause, not the rates. That is
+the expected shape — LUPIN is a lower-beta business than Zomato was.
 
-Caveat: Zomato is a **July 2021** pre-profit valuation. Exact-parity tier is
-unaffected; the drift tier will show large deltas from 5 years of rate moves — label
-them as expected, not as bugs.
+**Fixture:** `/tmp/ZomatoIPO.xlsx` is **not committed** (third-party, 180KB). The
+inputs are frozen in `DAMODARAN_ZOMATO`, so tests run offline without it. To
+re-verify against the live workbook, re-download from
+`http://www.stern.nyu.edu/~adamodar/pc/blog/ZomatoIPO.xlsx`.
+
+**Caveat:** Zomato is July 2021 and pre-profit. That is why it is a good parity
+fixture — cost of capital is isolated from terminal-value assumptions — but it says
+nothing about DCF mechanics, which is Phase D.
 
 ### Phase D — DCF
 
@@ -232,9 +237,10 @@ them as expected, not as bugs.
 - `finance-toolkit`'s `get_valuation()` does not exist (use `toolkit.ratios` /
   `toolkit.models`), and price-dependent ratios need a Yahoo-resolvable symbol.
 
-**Not verified, by design:** nothing has been checked against an *independent*
-valuation yet. The numbers are internally consistent and the traps are guarded,
-but Phase B is what proves they are *right* rather than merely coherent.
+**Verified (Phase B):** the cost-of-capital formulas reproduce Damodaran's Zomato
+worksheet to **0.0000bp on Ke** and **0.0027bp on WACC**. What remains unverified is
+the **DCF** — no terminal value or projection has been checked against anything,
+because none exists yet (Phase D).
 
 ---
 
@@ -255,8 +261,8 @@ but Phase B is what proves they are *right* rather than merely coherent.
 
 1. Read this file, then `README.md`, then `assumptions.toml`.
 2. `cd ~/github/equity-research && ./.venv/bin/python -m pytest tests/ -q`
-   — expect **123 passed, 6 deselected**.
+   — expect **134 passed, 6 deselected**.
 3. Confirm both repos are level with their remotes.
-4. Start **Phase B** (§7): verification against Damodaran's Zomato workbook, in
-   the two tiers — exact parity to 1–2 bps, then a live-drift attribution table.
+4. Start **Phase D** (§7): `dcf.py` with `terminal_growth` capped at `rf_clean`,
+   banks hard-blocked from FCFF, cyclicals warned.
 

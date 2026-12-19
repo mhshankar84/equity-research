@@ -66,10 +66,18 @@ from equity_research.valuation import (
     ValuationUnavailable,
     build,
 )
+from equity_research.verification import (
+    DAMODARAN_ZOMATO,
+    DriftReport,
+    ParityResult,
+    drift_report,
+    parity_check,
+)
 
 __all__ = [
     "CCIL_URL",
     "DAMODARAN_URL",
+    "DAMODARAN_ZOMATO",
     "DOMESTIC",
     "MIN_PEERS",
     "MULTIPLES",
@@ -80,9 +88,11 @@ __all__ = [
     "Beta",
     "CostOfDebt",
     "CountryERP",
+    "DriftReport",
     "GSecYield",
     "IndiaAssumptions",
     "MultipleComparison",
+    "ParityResult",
     "PeerBeta",
     "PeerSetError",
     "RevenueExposure",
@@ -94,6 +104,7 @@ __all__ = [
     "cash_frame",
     "compare_multiples",
     "cost_of_debt",
+    "drift_report",
     "fetch_erp",
     "fetch_gsec",
     "fetch_prices",
@@ -101,6 +112,7 @@ __all__ = [
     "india_capm",
     "industry_beta",
     "load_assumptions",
+    "parity_check",
     "parse_ccil",
     "parse_damodaran",
     "peer_beta",
