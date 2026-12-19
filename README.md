@@ -145,8 +145,16 @@ FCFF 5,491cr   WACC 8.89%   terminal 61-72% of value
 | 6% | 3,395 | 3,920 |
 
 Market price is **2,285**. The model sits above at every assumption, from +13% to
-+98%. That is a signal to interrogate the inputs, not a conclusion — in particular
-whether 5.5kcr of FCFF on a 3.07kcr revenue base is the right starting point.
++98%. That is a signal to interrogate the assumptions, not a conclusion. The starting
+FCFF is sound — 5,491cr against TTM revenue of 30,746cr is a 17.9% margin, and a
+5.25% FCFF yield on market cap — so the excess comes from the growth and terminal
+assumptions rather than from bad cash flow. A DCF that only ever says "undervalued"
+is still usually an assumption problem.
+
+Damodaran's guard against exactly this: do not anchor a ten-year DCF on one year of
+raw FCFF. Normalise it — multi-year average operating margin, and a reinvestment rate
+derived from `g / ROIC` — so a working-capital windfall in the base year cannot
+compound into perpetuity.
 
 ## Status
 

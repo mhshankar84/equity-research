@@ -199,9 +199,17 @@ blocked — over-correction.
 
 **Open concern for the next session:** LUPIN's DCF lands **above** market at every
 growth assumption (Rs 2,586–4,538 vs 2,285), with terminal value 61–72% of total.
-That is not obviously wrong, but the starting FCFF (5,491cr on 3.07kcr of revenue)
-deserves interrogation before the number is trusted. A DCF that only ever says
-"undervalued" is usually an input problem.
+The starting FCFF is sound — 5,491cr against TTM revenue of 30,746cr is a 17.9%
+margin, a 5.25% yield on market cap — so the excess is a growth/terminal assumption
+problem, not a bad cash flow. Two improvements would firm this up:
+
+1. **Normalise the base FCFF** across several years rather than anchoring on one, so a
+   working-capital swing cannot compound into perpetuity.
+2. **Derive growth from reinvestment** (`g = reinvestment rate × ROIC`) instead of
+   assuming it, which self-limits growth to what the capital base can support.
+
+*Correction: an earlier version of this file said "3.07kcr of revenue". The figure is
+30,746cr — the number was misread by a factor of ten when dividing by 1e7.*
 
 ### Phase E — bottom-up beta (next)
 
