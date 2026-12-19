@@ -13,10 +13,24 @@ from equity_research.adapter import (
     income_frame,
     statement_frames,
 )
+from equity_research.india import (
+    INDIA_10Y_G_SEC,
+    NIFTY_50,
+    india_capm,
+    toolkit_kwargs,
+    wacc,
+    yahoo_symbol,
+)
 
 __all__ = [
+    "INDIA_10Y_G_SEC",
+    "NIFTY_50",
     "balance_frame",
     "cash_frame",
     "income_frame",
+    "india_capm",
     "statement_frames",
+    "toolkit_kwargs",
+    "wacc",
+    "yahoo_symbol",
 ]
