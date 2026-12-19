@@ -254,11 +254,20 @@ equity-mcp                      # stdio, what a desktop client spawns
 equity-mcp --transport http --port 8080
 ```
 
-Register under `mcp.servers.<name>` with `"type": "local"` in the workspace's
-`.opencode/opencode.jsonc`.
+Register under `mcp.servers.<name>` with `"type": "local"`. Put it in the **global**
+config so every workspace sees it:
+
+```
+~/.config/opencode/opencode.jsonc
+```
+
+For a single project instead, use `<project>/opencode.json(c)` or
+`<project>/.opencode/opencode.json(c)` (highest precedence). MCP servers are scoped
+to the config file that declares them — a project file is invisible from every other
+workspace, which is the usual reason a server "disappears".
 
 ```jsonc
-// /Volumes/Workspace/Stock Analysis/.opencode/opencode.jsonc
+// ~/.config/opencode/opencode.jsonc
 {
   "$schema": "https://opencode.ai/config.json",
   "mcp": {
@@ -283,8 +292,8 @@ there fails silently. The files opencode reads, lowest precedence first:
 <project>/.opencode/opencode.json(c)          project, highest precedence
 ```
 
-Note the `servers` wrapper — MCP entries sit under `mcp.servers`, not directly
-under `mcp`. Skills live separately at `.opencode/skills/<id>/SKILL.md`.
+Skills are separate: global skills go in `~/.config/opencode/skills/<id>/SKILL.md`,
+project skills in `<project>/.opencode/skills/<id>/SKILL.md`.
 
 Restart OpenWork afterwards. Confirm with `pgrep -fl equity-mcp` rather than
 trusting the UI.
