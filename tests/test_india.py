@@ -5,12 +5,15 @@ from __future__ import annotations
 import pytest
 
 from equity_research.india import (
+    BSE_SUFFIX,
     NIFTY_50,
+    NSE_SUFFIX,
     india_capm,
     toolkit_kwargs,
     wacc,
     yahoo_symbol,
 )
+
 
 # -- symbol mapping ---------------------------------------------------------
 
