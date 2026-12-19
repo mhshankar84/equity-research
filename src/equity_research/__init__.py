@@ -13,6 +13,18 @@ from equity_research.adapter import (
     income_frame,
     statement_frames,
 )
+from equity_research.assumptions import (
+    AssumptionsMissing,
+    IndiaAssumptions,
+    load_assumptions,
+)
+from equity_research.capital import (
+    STATUTORY_TAX_RATE_INDIA,
+    CostOfDebt,
+    TaxProfile,
+    cost_of_debt,
+    tax_profile,
+)
 from equity_research.india import (
     INDIA_10Y_G_SEC,
     NIFTY_50,
@@ -25,11 +37,19 @@ from equity_research.india import (
 __all__ = [
     "INDIA_10Y_G_SEC",
     "NIFTY_50",
+    "STATUTORY_TAX_RATE_INDIA",
+    "AssumptionsMissing",
+    "CostOfDebt",
+    "IndiaAssumptions",
+    "TaxProfile",
     "balance_frame",
     "cash_frame",
+    "cost_of_debt",
     "income_frame",
     "india_capm",
+    "load_assumptions",
     "statement_frames",
+    "tax_profile",
     "toolkit_kwargs",
     "wacc",
     "yahoo_symbol",

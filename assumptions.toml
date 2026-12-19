@@ -1,0 +1,23 @@
+# Valuation assumptions. Edit deliberately, with the date, or the output is a
+# guess wearing a number's clothing.
+#
+# rates are DECIMALS: 0.0724 is 7.24%, not 7.24.
+
+[india]
+# India 10-year G-Sec yield, 6.94% GS 2036, tenor 9Y-10Y, read from CCIL's
+# tenor-wise indicative yields on 2026-12-18. Do NOT take the row labelled "10Y"
+# on that page: it is a Madhya Pradesh state loan at 7.92%, 68bp too high. The
+# benchmark G-Sec row is the one marked "9Y-10Y" with a "GS <year>" description.
+rf_10y = 0.072413
+rf_source = "ccil"
+
+# India equity risk premium, Damodaran "mature market premium + India country
+# risk premium". Replace with a value read from ctryprem.xlsx rather than
+# carrying this placeholder forward; the decomposition is what makes it auditable.
+# Incwert's published India ERP (7.25% in the April 2024 edition) is a reasonable
+# manual cross-check when Damodaran is unavailable.
+erp = 0.0645
+erp_source = "damodaran"
+
+# When these were read. The loader warns once they are older than 90 days.
+as_of = 2026-12-18

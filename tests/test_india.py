@@ -54,14 +54,20 @@ def test_toolkit_kwargs_use_an_indian_benchmark():
 # -- CAPM and WACC ----------------------------------------------------------
 
 def test_capm_uses_the_indian_risk_free_rate():
-    cost = india_capm(beta=1.2, equity_risk_premium=0.07)
+    cost = india_capm(risk_free=0.069, beta=1.2, equity_risk_premium=0.07)
     # 0.069 + 1.2 * 0.07
     assert cost == pytest.approx(0.153)
 
 
+def test_capm_warns_when_risk_free_is_omitted():
+    """Omitting it must not silently inherit a stale constant."""
+    with pytest.warns(DeprecationWarning, match="INDIA_10Y_G_SEC"):
+        india_capm(beta=1.2, equity_risk_premium=0.07)
+
+
 def test_capm_rejects_missing_inputs():
-    with pytest.raises(ValueError):
-        india_capm(beta=None, equity_risk_premium=0.07)
+    with pytest.raises(ValueError, match="required"):
+        india_capm(risk_free=0.069, beta=None, equity_risk_premium=0.07)
 
 
 def test_wacc_applies_the_debt_tax_shield():

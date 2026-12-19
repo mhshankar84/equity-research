@@ -25,6 +25,8 @@ computed with the default is using the wrong country's rate.
 
 from __future__ import annotations
 
+import warnings
+
 #: Yahoo appends ``.NS`` for NSE and ``.BO`` for BSE. FinanceToolkit passes the
 #: ticker straight through to Yahoo, so an NSE symbol must carry the suffix or the
 #: price lookup fails.
@@ -83,20 +85,33 @@ def toolkit_kwargs(
 
 def india_capm(
     *,
-    risk_free: float = INDIA_10Y_G_SEC,
     beta: float,
     equity_risk_premium: float,
+    risk_free: float | None = None,
 ) -> float:
     """CAPM cost of equity in INR terms.
 
     Computed here rather than through FinanceToolkit because its CAPM cannot take an
-    Indian risk-free rate. The equity risk premium should be India's, not the US
-    historical ~5%: country risk is real and India's premium is materially higher.
+    Indian risk-free rate at all - ``risk_free_rate`` accepts only US Treasury and
+    euro-area maturities.
+
+    ``risk_free`` defaults to :data:`INDIA_10Y_G_SEC`, but that constant goes stale,
+    so omitting it raises a warning. Prefer passing ``assumptions.rf_10y`` from
+    :func:`equity_research.assumptions.load_assumptions`, which carries an
+    ``as_of`` date and refuses to invent a rate.
 
     Returns a decimal, e.g. 0.13 for 13%.
     """
-    if risk_free is None or beta is None or equity_risk_premium is None:
-        raise ValueError("risk_free, beta and equity_risk_premium are all required")
+    if risk_free is None:
+        warnings.warn(
+            "india_capm used the bundled INDIA_10Y_G_SEC fallback, which goes "
+            "stale; pass assumptions.rf_10y from load_assumptions() instead",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        risk_free = INDIA_10Y_G_SEC
+    if beta is None or equity_risk_premium is None:
+        raise ValueError("beta and equity_risk_premium are both required")
     return risk_free + beta * equity_risk_premium
 
 
