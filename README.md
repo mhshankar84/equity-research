@@ -254,14 +254,14 @@ equity-mcp                      # stdio, what a desktop client spawns
 equity-mcp --transport http --port 8080
 ```
 
-Register under `mcp.<name>` with `"type": "local"` in the workspace config. The file is
-`opencode.jsonc` at the **root of the OpenWork workspace folder** — not a global path,
-and not `.config/openwork/runtime-opencode-config.json` (that is generated at runtime and
-is overwritten).
+Register under `mcp.<name>` with `"type": "local"` in the workspace's
+**`.opencode/openwork.json`**. The path is fixed:
+`openworkConfigPath()` in the app is `<workspace>/.opencode/openwork.json`.
 
 ```jsonc
+// /Volumes/Workspace/Stock Analysis/.opencode/openwork.json
 {
-  "$schema": "https://opencode.ai/config.json",
+  "version": 1,
   "mcp": {
     "equity-research": {
       "type": "local",
@@ -273,6 +273,13 @@ is overwritten).
 }
 ```
 
+**This is not `opencode.jsonc`.** Editing `opencode.jsonc` at the workspace root has no
+effect on MCP servers — the app reads `.opencode/openwork.json`, which the *MCP* screen
+writes via `mcp.add`. If you hand-edit the wrong file the failure is silent: no error,
+no server, nothing in the log.
+
+Restart the app afterwards. A running instance does not pick up a hand-edited file.
+
 Three things that cause a silent failure rather than an error:
 
 - **`command` is an array.** A bare string is the older form and may be ignored.
@@ -283,6 +290,13 @@ Three things that cause a silent failure rather than an error:
   stderr already; a hand-rolled server must do the same.
 
 Env vars are read with `"environment": {"KEY": "{env:KEY}"}`.
+
+To confirm the app actually loaded it, check that the process exists rather than
+trusting the UI:
+
+```bash
+pgrep -fl equity-mcp
+```
 
 Five tools:
 
