@@ -18,6 +18,13 @@ from equity_research.assumptions import (
     IndiaAssumptions,
     load_assumptions,
 )
+from equity_research.beta import (
+    Beta,
+    fetch_prices,
+    regression_beta,
+    relever_beta,
+    unlever_beta,
+)
 from equity_research.capital import (
     STATUTORY_TAX_RATE_INDIA,
     CostOfDebt,
@@ -45,6 +52,7 @@ __all__ = [
     "SHARES_LINE",
     "STATUTORY_TAX_RATE_INDIA",
     "AssumptionsMissing",
+    "Beta",
     "CostOfDebt",
     "IndiaAssumptions",
     "TaxProfile",
@@ -53,12 +61,16 @@ __all__ = [
     "build",
     "cash_frame",
     "cost_of_debt",
+    "fetch_prices",
     "income_frame",
     "india_capm",
     "load_assumptions",
+    "regression_beta",
+    "relever_beta",
     "statement_frames",
     "tax_profile",
     "toolkit_kwargs",
+    "unlever_beta",
     "wacc",
     "yahoo_symbol",
 ]

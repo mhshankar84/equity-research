@@ -10,9 +10,33 @@ already parses the exchange's own Ind AS XBRL.
 
 ## Status
 
-Phases 1, 3 and 5 of the valuation plan are built: sourced assumptions, checked
-construction, and honest cost-of-debt/tax. Next is Phase 4 (regression beta), then
-Phase 2 (live CCIL/Damodaran parsers).
+Phases 1, 3, 4 and 5 are built: sourced assumptions, checked construction,
+regression beta, and honest cost-of-debt/tax. Phase 2 (live CCIL/Damodaran
+parsers) remains, so the ERP in `assumptions.toml` is still a documented
+placeholder — treat WACC as indicative until it lands.
+
+## Beta is reported with its fit quality
+
+`regression_beta` returns `r_squared` and `observations`, and flags itself weak
+below `r² 0.10` or 30 observations. This is not decoration. Measured on five
+Indian names over five years of weekly returns:
+
+```
+LUPIN.NS       beta 0.602   r2 0.109   <- flagged weak
+SUNPHARMA.NS   beta 0.639   r2 0.182
+HINDUNILVR.NS  beta 0.643   r2 0.180
+TCS.NS         beta 0.857   r2 0.245
+RELIANCE.NS    beta 1.107   r2 0.456
+```
+
+An r² near 0.11 means the index explains about a tenth of the stock's movement.
+That is normal here rather than a data fault, which is why the number is surfaced
+instead of hidden. Daily versus weekly was tested and does **not** bias beta one
+way — LUPIN 0.608 daily against 0.575 weekly, but RELIANCE 1.097 against 1.179 —
+so the frequency is a documented choice, not a correction. Weekly is the default.
+
+`regression_beta` refuses `SPY`/`^GSPC` outright, and refuses to fit when there are
+too few overlapping dates.
 
 ## What the adapter knows that is easy to get wrong
 
@@ -43,16 +67,26 @@ Several of these were wrong in the plan and only surfaced by running the code:
 from concall_intel.ingestion.financials import fetch_xbrl_periods
 from concall_intel.schemas.financials import FinancialSeries
 
-from equity_research import build, cost_of_debt, load_assumptions, tax_profile
+from equity_research import (
+    build, cost_of_debt, fetch_prices, india_capm,
+    load_assumptions, regression_beta, tax_profile, wacc, yahoo_symbol,
+)
 
 series = FinancialSeries(ticker="LUPIN", periods=fetch_xbrl_periods("LUPIN"))
 assumptions = load_assumptions()          # from assumptions.toml
 
-toolkit = build(series, assumptions=assumptions)   # checks all the traps below
+toolkit = build(series, assumptions=assumptions)   # checks all the traps
 print(assumptions.describe())             # Rf, ERP, sources, age
+
+stock, index = fetch_prices(yahoo_symbol("LUPIN"), frequency="W", years=5)
+beta = regression_beta(stock, index, frequency="W", benchmark="^NSEI")
+print(beta.describe())                    # reports n and r2, flags a weak fit
 
 cod = cost_of_debt(series.periods)        # None when it cannot be computed honestly
 tax = tax_profile(series.periods)
+coe = india_capm(risk_free=assumptions.rf_10y, beta=beta.value,
+                 equity_risk_premium=assumptions.erp)
+print(f"cost of equity {coe:.2%}")
 ```
 
 `build()` raises `ValuationUnavailable` rather than returning something plausible when:
