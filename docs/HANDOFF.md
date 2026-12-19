@@ -1,0 +1,257 @@
+# Handoff — equity-research (2026-12-19)
+
+Everything needed to continue after a chat compaction. Figures here were measured
+against the repos and live data, not recalled.
+
+**Status: 2 of 6 phases done.** The MCP server does **not** exist yet — it is
+Phase F, last by design.
+
+---
+
+## 1. Thirty-second summary
+
+`equity-research` values Indian companies from the exchange's own XBRL, correcting
+the US-centric assumptions in FinanceToolkit. It is not a new valuation engine: the
+maths is FinanceToolkit's (MIT); what is ours is the *data* and the *India
+corrections*.
+
+Two repos matter:
+
+| Repo | Role | State |
+|---|---|---|
+| `concall-intelligence` | XBRL parser, signals, ingestion | `3cac0dc`, **pushed**, 656 tests |
+| `equity-research` | Valuation, peers, India adapters | `33472f3`, **pushed**, 106 tests |
+
+`equity-research` depends on `concall-intelligence` **by commit ref**
+(`@9855644`) — option C, no core repo. Bump the pin deliberately.
+
+---
+
+## 2. Phase status
+
+| Phase | What | State |
+|---|---|---|
+| **A** | `RiskFree` + clean risk-free rate | ✅ `33472f3` |
+| **C** | λ revenue exposure | ⬜ **next** |
+| **B** | Verification vs Damodaran | ⬜ |
+| **D** | DCF + capped terminal growth | ⬜ |
+| **E** | Bottom-up global beta | ⬜ |
+| **F** | MCP server | ⬜ |
+
+Order agreed with the user: **A → C → B → D → E → F**. B sits before D so the cost
+of capital is locked before `dcf.py` discounts with it. F is last so its schemas
+reflect the final `RiskFree` / `RevenueExposure` / `ValuationUnavailable` types.
+
+---
+
+## 3. The one bug that mattered (already fixed)
+
+**A G-Sec yield is not a risk-free rate.** India's sovereign default risk sits in
+the G-Sec yield *and* in the ERP's country premium. Using both counted it twice.
+
+```
+G-Sec (CCIL 2026-12-18)   7.2413%
+India default spread      1.8678%   (Damodaran col D, Moody's Baa3)
+Clean risk-free           5.3735%
+
+Cost of equity   11.50% -> 9.63%    (-1.87pp)
+WACC             10.37% -> 8.89%    (-1.48pp)
+```
+
+`RiskFree` makes the mistake unrepresentable: it carries `clean`, `raw`,
+`default_spread`, and `__post_init__` rejects any object where
+`raw - default_spread != clean` (tolerance `1e-9`). `india_capm` refuses a bare
+float unless `assume_clean=True`, because 5.37% and 7.24% are indistinguishable by
+inspection.
+
+---
+
+## 4. Live LUPIN numbers (verified 2026-12-19)
+
+Run `/tmp/probe_corrected.py` to reproduce. Feeds: XBRL from
+`concall-intelligence`, prices from Yahoo (`LUPIN.NS`), rates from CCIL + Damodaran.
+
+```
+Risk-free  clean 5.37% (G-Sec 7.24% - default spread 1.87%, ccil, 2026-12-18)
+ERP        7.0754% (Damodaran: mature 4.230% + India country risk 2.845%)
+Beta       0.602 vs ^NSEI (W, n=260, r2=0.109)   <- weak fit, honestly flagged
+Cost debt  7.99% = interest 4,505cr / avg debt 56,371cr (2025-09-30..2026-09-30)
+Tax        effective 25.91%, statutory 25.17%
+Cost eq    9.63% = 5.37% + 0.602 x 7.08%
+WACC       8.89%
+```
+
+Peer view: P/E 19.41x vs pharma median 43.91x; EV/EBITDA 12.00x vs 27.17x.
+LUPIN trades near peers on forward earnings and book, at ~half their trailing and
+EV multiples. Industry beta 0.610 (unlevered 0.512, relevered at D/E 0.26).
+
+---
+
+## 5. Repo layout (`equity-research`)
+
+```
+src/equity_research/
+  assumptions.py  249  RiskFree, IndiaAssumptions, TOML+env loading, staleness
+  sources.py      294  CCIL G-Sec + Damodaran ERP parsers (no openpyxl)
+  adapter.py      191  FinancialSeries -> FinanceToolkit frames
+  valuation.py    182  build(): single symbol, fail-loud guards
+  capital.py      221  cost_of_debt (TTM, bracketed), tax_profile
+  beta.py         201  regression_beta (r2, n), fetch_prices, Hamada helpers
+  peers.py        281  industry_beta, compare_multiples
+  india.py        143  yahoo_symbol, india_capm, wacc
+tests/           1328  106 offline + 6 network
+```
+
+Entry point for a new session: read `README.md` (has the traps with evidence),
+then this file, then `assumptions.toml`.
+
+**Tests:** `pytest` runs 106 offline; `pytest -m network` runs 6 live. The split is
+in `pyproject.toml` via `addopts = "-m 'not network'"`.
+
+---
+
+## 6. Traps already paid for (do not re-learn these)
+
+Each was found by running code against live data, and each has a test.
+
+| Trap | Consequence | Where |
+|---|---|---|
+| G-Sec used as Rf | +1.87pp cost of equity | `RiskFree` |
+| CCIL row `"10Y"` is a **Madhya Pradesh state loan** (7.92%), not the G-Sec (7.24%) | +68bp on Rf | `parse_ccil` |
+| Ticker mismatch between frames and `Toolkit(tickers=)` | **empty statements, no error** | `valuate._check_statements` |
+| `benchmark_ticker` defaults to **SPY**, which returns a *complete* series for NSE | valid-looking beta vs wrong index | `_check_benchmark` |
+| No `statistics=` arg on `Toolkit()` | share count silently ignored | shares ride on income statement |
+| Total **equity** used as share capital | 260x share-count error (240.5bn vs 914.6m) | `shares_from_equity` |
+| Total **PAT** over EPS | +15.65% share count (RELIANCE NCI) | `_with_shares` |
+| Balance sheets exist only at **Q2/Q4**, exactly 6 months apart | `cost_of_debt` returned `None` when bracketing against extremes | `_bracket` |
+| Peer dispersion judged on **full range** | one outlier (DIVISLAB) rejected a good peer set | IQR spread |
+| `debtToEquity` from Yahoo is **percent**, not a ratio | 100x gearing error | documented in `peers` |
+| `TATAMOTORS.NS` / `NOVARTIS` return **one-key** info dicts | target silently dropped from its own peer set | `industry_beta` raises |
+
+
+---
+
+## 7. Next phases, with decisions already made
+
+### Phase C — λ revenue exposure (next)
+
+**Why:** the ERP's country premium (2.845%) applies in full only to a fully
+domestic business. TCS earns mostly abroad; HDFC Bank is ~100% domestic.
+
+- `lambda_: float = 1.0` on `india_capm`, applied as `crp × λ` — but **loudly
+  warned when defaulted**, since 1.0 is an assumption, not a fact.
+- `RevenueExposure` accepting **either** a direct `lambda_` float **or**
+  `{country: revenue_share}` (user chose the extensible form).
+- **Do not** scrape Yahoo `revenueByRegion`: coverage for NSE names is sparse and
+  stale. User's instruction: manual override with a loud default of 1.0.
+- Formula: `Ke = Rf_clean + β × [mature_premium + (crp × λ)]`.
+
+### Phase B — verification (after C, before D)
+
+Two tiers, user-specified:
+
+1. **Exact parity.** Feed Damodaran's *snapshot inputs*, assert Ke and WACC within
+   **1–2 bps**. Catches formula errors.
+2. **Live drift.** Our fetched inputs vs his published case, emitting a
+   line-by-line attribution table (Rf Δ, ERP Δ, β Δ). Catches stale data.
+
+**Fixture is already downloaded and verified:** `/tmp/ZomatoIPO.xlsx` (180KB, from
+`http://www.stern.nyu.edu/~adamodar/pc/blog/ZomatoIPO.xlsx`). Sheets that matter:
+`Input sheet`, `Cost of capital worksheet`, `Country equity risk premiums`,
+`Industry Average Beta (Global)`, `Answer keys`. Its worksheet independently
+confirms Phase A — it has an explicit "Adj. Default Spread" line.
+
+Caveat: Zomato is a **July 2021** pre-profit valuation. Exact-parity tier is
+unaffected; the drift tier will show large deltas from 5 years of rate moves — label
+them as expected, not as bugs.
+
+### Phase D — DCF
+
+- `terminal_growth` validated `0 ≤ g ≤ rf_clean`, **raising** above it (user's
+  rule: g cannot exceed the long-run nominal growth the currency supports).
+- **Banks/NBFCs: hard-block FCFF** via `ValuationUnavailable` — debt is raw
+  material, so capex/working-capital/WACC are meaningless. Point to FCFE/DDM + P/B
+  vs ROE.
+- **Cyclicals: warn, do not block** — user's refinement. Set
+  `normalized_margins_recommended` on the result instead of refusing, since DCF
+  works for cyclicals with mid-cycle margins.
+- Governance / illiquid small-caps: CAPM prices market risk only, so an explicit
+  margin-of-safety is the user's stated remedy. Not built; documented.
+
+### Phase E — bottom-up beta
+
+- `global_beta()`: global industry peers → unlever → median → relever at Indian
+  D/E and 25.17% tax.
+- Needs an **explicit ticker-normalization table** (`.NS`, `.SW`, ADRs like `NVS`)
+  — bare names do not resolve reliably (`NOVARTIS` returned a one-key dict).
+- **Raise if fewer than 5 peers resolve**, so a 1-peer median cannot masquerade as
+  an industry beta.
+- Report local regression **and** bottom-up with the spread between them; never
+  silently prefer one.
+- Damodaran's `Industry Average Beta (Global)` sheet is a usable fallback dataset.
+
+### Phase F — MCP server (LAST, deliberately)
+
+- `fastmcp` (already a dependency; `concall-intelligence` has `mcp_server.py` as
+  the convention to mirror).
+- Tools planned: `get_assumptions`, `statements_for`, `cost_of_capital`,
+  `peer_comparison`, `refresh_assumptions`.
+- **Every response carries provenance and `as_of` age**, so an agent cannot quote a
+  stale number unaware.
+- OpenWork config shape is `mcp.servers.<name>` with `type: "local"`. A bare
+  `mcp.<name>` is the V1 form and is **silently ignored**.
+- **Ready today:** `get_assumptions`, `peer_comparison`, `statements_for`.
+  **Blocked:** any DCF tool (no DCF), `cost_of_capital` (λ missing until C).
+
+
+---
+
+## 8. Loose ends and open questions
+
+**Open decisions the user has not yet answered:**
+
+1. Whether Phase F should be narrowed to the three ready tools now, or wait until
+   D/E land. (Asked; no answer yet.)
+2. Which exact Damodaran valuation to match in Phase B — Zomato is the default
+   because the workbook is verified downloadable.
+
+**Known loose ends in the code:**
+
+- `INDIA_10Y_G_SEC = 0.0690` in `india.py` is now **orphaned** — `india_capm` no
+  longer defaults to it. Still exported from `__init__`. Delete in Phase C.
+- `concall-intelligence/docs/EXTRACTION_PLAN.md` still says "pass an India G-Sec
+  rate" for WACC. That advice is now **incomplete** — the G-Sec must first be
+  cleaned of the default spread, per §3. Worth a one-line correction there when
+  convenient; not urgent, since that repo does no valuation itself.
+- `finance-toolkit`'s `get_valuation()` does not exist (use `toolkit.ratios` /
+  `toolkit.models`), and price-dependent ratios need a Yahoo-resolvable symbol.
+
+**Not verified, by design:** nothing has been checked against an *independent*
+valuation yet. The numbers are internally consistent and the traps are guarded,
+but Phase B is what proves they are *right* rather than merely coherent.
+
+---
+
+## 9. Environment
+
+- Python **3.14** venv at `equity-research/.venv`.
+- Install: `pip install -e '.[dev]'`. `concall-intelligence` comes from the git pin.
+- A second venv at `/tmp/ftk2` has bare FinanceToolkit for probing.
+- **Shell caveat:** heredocs and multi-line `python -c` break in this terminal.
+  Write a script file and run it instead. `git commit -F <file>` likewise.
+- Pushing **hangs** in this shell (credential prompt). The user pushes manually;
+  always verify with `git rev-list --left-right --count origin...HEAD` rather than
+  assuming.
+
+---
+
+## 10. First actions when resuming
+
+1. Read this file, then `README.md`, then `assumptions.toml`.
+2. `cd ~/github/equity-research && ./.venv/bin/python -m pytest tests/ -q`
+   — expect **106 passed, 6 deselected**.
+3. Confirm both repos are level with their remotes.
+4. Start **Phase C** (§7): add `lambda_` to `india_capm` with a loud default, and a
+   `RevenueExposure` type accepting either a float or `{country: share}`.
+5. Delete the orphaned `INDIA_10Y_G_SEC` while in that file.
+

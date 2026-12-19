@@ -8,6 +8,9 @@ returns little for Indian mid-caps, whereas
 [`concall-intelligence`](https://github.com/mhshankar84/concall-intelligence)
 already parses the exchange's own Ind AS XBRL.
 
+**Continuing after a break?** Read [`docs/HANDOFF.md`](docs/HANDOFF.md) first — it
+has the phase status, the traps already paid for, and the decisions taken.
+
 ## The sovereign-risk double-count (fixed)
 
 **A G-Sec yield is not a risk-free rate.** It carries India's sovereign default
