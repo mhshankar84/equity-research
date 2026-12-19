@@ -10,10 +10,32 @@ already parses the exchange's own Ind AS XBRL.
 
 ## Status
 
-Phases 1, 3, 4 and 5 are built: sourced assumptions, checked construction,
-regression beta, and honest cost-of-debt/tax. Phase 2 (live CCIL/Damodaran
-parsers) remains, so the ERP in `assumptions.toml` is still a documented
-placeholder — treat WACC as indicative until it lands.
+All five phases are built: sourced assumptions, checked construction, regression
+beta, honest cost-of-debt/tax, and live source parsers. Both rates come from
+published sources rather than constants:
+
+```
+Rf   7.2413%   CCIL, 6.94% GS 2036 (9Y-10Y bucket)
+ERP  7.0750%   Damodaran = mature 4.230% + India country risk 2.845%
+```
+
+Refresh them with `fetch_gsec()` and `fetch_erp("India")`, then update
+`assumptions.toml`. The loader warns once assumptions are older than 90 days.
+
+## The CCIL state-loan trap
+
+CCIL's tenor-wise table has **two** rows that look like a 10-year rate:
+
+```
+9Y-10Y   6.94% GS 2036                7.2413   <- the benchmark G-Sec
+10Y      7.92% MADHYA PRADESH SGS 2037  7.92     <- a state loan
+```
+
+Keying on "10Y" picks the state loan and overstates the risk-free rate by 68bp,
+which understates every cost of equity. `parse_ccil` requires both the `9Y-10Y`
+bucket **and** `GS <year>` in the security name, and rejects anything containing
+`SGS`. With only the state-loan row present it returns `None` rather than falling
+back.
 
 ## Beta is reported with its fit quality
 
@@ -68,12 +90,16 @@ from concall_intel.ingestion.financials import fetch_xbrl_periods
 from concall_intel.schemas.financials import FinancialSeries
 
 from equity_research import (
-    build, cost_of_debt, fetch_prices, india_capm,
-    load_assumptions, regression_beta, tax_profile, wacc, yahoo_symbol,
+    build, cost_of_debt, fetch_erp, fetch_gsec, fetch_prices, india_capm,
+    load_assumptions, regression_beta, tax_profile, yahoo_symbol,
 )
 
 series = FinancialSeries(ticker="LUPIN", periods=fetch_xbrl_periods("LUPIN"))
 assumptions = load_assumptions()          # from assumptions.toml
+
+# Refresh from the sources (network):
+print(fetch_gsec().describe())            # 7.2413% 6.94% GS 2036 (9Y-10Y, ...)
+print(fetch_erp("India").describe())      # 7.08% = mature 4.23% + country risk 2.85%
 
 toolkit = build(series, assumptions=assumptions)   # checks all the traps
 print(assumptions.describe())             # Rf, ERP, sources, age

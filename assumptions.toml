@@ -11,12 +11,12 @@
 rf_10y = 0.072413
 rf_source = "ccil"
 
-# India equity risk premium, Damodaran "mature market premium + India country
-# risk premium". Replace with a value read from ctryprem.xlsx rather than
-# carrying this placeholder forward; the decomposition is what makes it auditable.
-# Incwert's published India ERP (7.25% in the April 2024 edition) is a reasonable
-# manual cross-check when Damodaran is unavailable.
-erp = 0.0645
+# India equity risk premium from Damodaran's ctryprem.xlsx, read 2026-12-18.
+# Total 7.075% = mature market 4.230% + India country risk 2.845% (Moody's Baa3).
+# The decomposition is what makes it auditable; refresh with
+# `fetch_erp("India")` rather than editing by guesswork. Before this was wired the
+# value here was a 6.45% placeholder, 63bp under the real figure.
+erp = 0.0707535868
 erp_source = "damodaran"
 
 # When these were read. The loader warns once they are older than 90 days.
