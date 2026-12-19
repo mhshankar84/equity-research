@@ -22,6 +22,9 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "ruff>=0.5"]
 
+[project.scripts]
+equity-mcp = "equity_research.server:main"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # Network tests hit Yahoo and the exchange. Deselected by default so the suite

@@ -39,8 +39,13 @@ _INTERVALS: dict[str, str] = {"D": "1d", "W": "1wk", "M": "1mo"}
 MIN_OBSERVATIONS = 30
 
 #: Below this r-squared the index explains too little for the beta to carry weight.
-#: Chosen from the measured range above: every name tested sits under 0.5.
-WEAK_R2 = 0.10
+#:
+#: Measured on five Indian names over five years of weekly returns - LUPIN 0.109,
+#: SUNPHARMA 0.182, HINDUNILVR 0.180, TCS 0.245, RELIANCE 0.456 - so 0.20 separates
+#: the ones whose beta is barely determined from those that are usable. A threshold
+#: of 0.10 would flag almost nothing in this market, which would make the warning
+#: decorative.
+WEAK_R2 = 0.20
 
 #: US indices. Refused as a benchmark for an Indian stock, but correct for a US
 #: one - which is what a global peer beta is regressed against.

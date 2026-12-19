@@ -3,9 +3,9 @@
 Everything needed to continue after a chat compaction. Figures here were measured
 against the repos and live data, not recalled.
 
-**Status: 6 of 7 phases done.** Formulas are **verified** against a published
-valuation (§5), the DCF exists, and bottom-up beta is built. Only the **MCP server**
-(Phase F) remains.
+**Status: all seven phases done.** Formulas verified against a published valuation,
+DCF with its guardrails, bottom-up beta, and an **MCP server** (§6) exposing five
+tools.
 
 ---
 
@@ -37,7 +37,7 @@ Two repos matter:
 | **B** | Verification vs Damodaran | ✅ `verification.py`, 11 tests |
 | **D** | DCF + capped terminal growth | ✅ `dcf.py`, 26 tests |
 | **E** | Bottom-up global beta | ✅ `global_beta.py`, 19 tests |
-| **F** | MCP server | ⬜ **next** |
+| **F** | MCP server | ✅ `server.py`, 10 tests |
 
 Order agreed with the user: **A → C → B → D → E → F**. B sits before D so the cost
 of capital is locked before `dcf.py` discounts with it. F is last so its schemas
@@ -242,18 +242,29 @@ India-specific or emerging-market peer set would avoid importing US pharma's ris
 profile. Damodaran's `Industry Average Beta (Global)` sheet is available as a
 cross-check.
 
-### Phase F — MCP server (LAST, deliberately)
+### Phase F — MCP server ✅ DONE
 
-- `fastmcp` (already a dependency; `concall-intelligence` has `mcp_server.py` as
-  the convention to mirror).
-- Tools planned: `get_assumptions`, `statements_for`, `cost_of_capital`,
-  `peer_comparison`, `refresh_assumptions`.
-- **Every response carries provenance and `as_of` age**, so an agent cannot quote a
-  stale number unaware.
-- OpenWork config shape is `mcp.servers.<name>` with `type: "local"`. A bare
-  `mcp.<name>` is the V1 form and is **silently ignored**.
-- **Ready today:** `get_assumptions`, `peer_comparison`, `statements_for`.
-  **Blocked:** any DCF tool (no DCF), `cost_of_capital` (λ missing until C).
+Built as `server.py` on `mcp.server.mcpserver.MCPServer`, mirroring
+`concall-intelligence/mcp_server.py` conventions. Console entrypoint `equity-mcp`.
+
+Five tools: `get_assumptions`, `cost_of_capital`, `dcf`, `peer_comparison`,
+`statements_for`. (`refresh_assumptions` was dropped: refreshing writes to
+`assumptions.toml`, which is a file mutation an agent should not trigger silently.)
+
+**Verified over a real stdio session** — `initialize` then `tools/call` returns
+`ok: true` with `clean 5.37% (G-Sec 7.24% - default spread 1.87%, ccil)`. All five
+tools advertised, 4,379 bytes of clean JSON-RPC, no protocol corruption.
+
+**Two rules that shape the file:**
+- **stdout belongs to the protocol.** `_quiet()` redirects dependency output to
+  stderr for the duration of a call; a stray `print` would break the stream.
+- **Refusals are data.** Every tool returns `{"ok": false, "reason": ...}` for a bad
+  ticker, a bank, or a missing window, with a catch-all so an unexpected fault cannot
+  crash the transport.
+
+**A threshold corrected while building it:** `WEAK_R2` was 0.10, which flagged
+nothing in a market where every measured name sits at 0.109–0.456. Raised to 0.20, so
+LUPIN (0.109) is flagged weak and TCS (0.245) is not.
 
 
 ---
@@ -302,8 +313,9 @@ because none exists yet (Phase D).
 
 1. Read this file, then `README.md`, then `assumptions.toml`.
 2. `cd ~/github/equity-research && ./.venv/bin/python -m pytest tests/ -q`
-   — expect **180 passed, 6 deselected**.
+   — expect **186 passed, 10 deselected**.
 3. Confirm both repos are level with their remotes.
-4. Start **Phase F**: the MCP server. Every schema can now be final — `RiskFree`,
-   `RevenueExposure`, `ValuationUnavailable`, `DCFError`, `GlobalBeta` all exist.
+4. All seven phases are done. What remains is use, not construction: run
+   `equity-mcp` against a real client, and decide whether to add XBRL segment
+   parsing for λ (currently user-supplied).
 

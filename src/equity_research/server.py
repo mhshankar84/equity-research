@@ -1,0 +1,504 @@
+"""MCP server: Indian equity valuation for a local agent client.
+
+Run it with ``equity-mcp`` (stdio, what a desktop client spawns) or
+``equity-mcp --transport http --port 8080`` for a long-lived endpoint.
+
+Design rules
+------------
+**stdout belongs to the protocol.** MCP's stdio transport writes JSON-RPC frames to
+stdout, so a stray ``print`` - or a library that logs there - corrupts the stream and
+the client sees a server that connects but never answers. Every diagnostic here goes
+to stderr, and the ``_quiet`` context manager redirects anything a dependency prints.
+
+**Every result carries its provenance.** A rate without its date is a rumour: the
+risk-free rate is quoted with the G-Sec it came from and the default spread removed,
+the ERP with its mature/country split, and each payload with the age of the
+assumptions behind it. An agent quoting a number cannot help but see how old it is.
+
+**Refusals are data, not errors.** Where a valuation genuinely cannot be made - a
+bank, a base year of negative cash flow - the tool returns ``ok: false`` with a
+reason rather than raising, so a caller can branch instead of catching.
+
+**Capabilities, not a wrapper.** These tools compute; they do not shell out to the
+CLI. A tool that quietly ran a subprocess would be unusable in a sandbox.
+"""
+
+from __future__ import annotations
+
+import logging
+import sys
+from contextlib import contextmanager
+from typing import Any
+
+from mcp.server.mcpserver import MCPServer
+
+from equity_research.assumptions import AssumptionsMissing, load_assumptions
+from equity_research.dcf import DCFError, UnsupportedBusiness, check_business_type
+from equity_research.valuation import ValuationUnavailable
+
+mcp = MCPServer(
+    name="equity-research",
+    version="0.1.0",
+    instructions=(
+        "Indian equity valuation from the exchange's own XBRL. Cost of capital is "
+        "built from a clean risk-free rate (G-Sec less India's sovereign default "
+        "spread) and a country-risk-adjusted ERP. Every response reports its "
+        "provenance and the age of its assumptions; a stale figure is labelled as "
+        "such rather than hidden. Tools refuse rather than guess: a bank is not "
+        "valued on FCFF, and a negative cash flow base is not given an enterprise "
+        "value."
+    ),
+)
+
+
+def _log(message: str) -> None:
+    """Diagnostics go to stderr; stdout carries MCP frames and must stay clean."""
+    print(message, file=sys.stderr, flush=True)
+
+
+@contextmanager
+def _quiet():
+    """Silence libraries that write to stdout, which would corrupt the stream.
+
+    yfinance and FinanceToolkit both log progress freely. Under stdio any of that
+    reaching stdout breaks the protocol, so it is redirected for the duration of a
+    tool call.
+    """
+    saved = sys.stdout
+    sys.stdout = sys.stderr
+    logging.disable(logging.WARNING)
+    try:
+        yield
+    finally:
+        sys.stdout = saved
+        logging.disable(logging.NOTSET)
+
+
+def _assumption_payload() -> dict[str, Any]:
+    """The assumptions, their derivation, and how stale they are."""
+    loaded = load_assumptions()
+    risk_free = loaded.risk_free
+    return {
+        "ok": True,
+        "risk_free": {
+            "clean": risk_free.clean,
+            "gsec": risk_free.raw,
+            "default_spread": risk_free.default_spread,
+            "source": risk_free.source,
+            "derivation": risk_free.describe(),
+        },
+        "equity_risk_premium": {
+            "total": loaded.erp,
+            "source": loaded.erp_source,
+        },
+        "as_of": loaded.as_of.isoformat(),
+        "age_days": loaded.age_days,
+        "stale": loaded.is_stale,
+        "note": (
+            "The clean rate is the G-Sec less India's sovereign default spread. "
+            "Using the raw G-Sec instead double-counts sovereign risk, since the "
+            "country premium is already inside the ERP."
+        ),
+    }
+
+
+@mcp.tool()
+def get_assumptions() -> dict[str, Any]:
+    """Current risk-free rate and equity risk premium, with their provenance.
+
+    The risk-free rate is **clean**: the G-Sec yield less India's rating-based
+    sovereign default spread. Check ``stale`` and ``age_days`` before relying on
+    it; the underlying figures are refreshed manually.
+    """
+    with _quiet():
+        try:
+            return _assumption_payload()
+        except AssumptionsMissing as exc:
+            return {"ok": False, "reason": str(exc)}
+
+
+@mcp.tool()
+def cost_of_capital(ticker: str, exchange: str = "NSE") -> dict[str, Any]:
+    """Cost of equity and WACC for an Indian company.
+
+    Uses a weekly regression beta against the Nifty, the company's own effective
+    and statutory tax rates, and its cost of debt from trailing interest over
+    average debt. A beta with a low r-squared is reported as weak rather than
+    hidden, since it is only weakly determined.
+
+    Args:
+        ticker: NSE symbol without an exchange suffix, e.g. ``LUPIN``
+        exchange: ``NSE`` only; BSE is not implemented
+    """
+    with _quiet():
+        try:
+            return _cost_of_capital(ticker, exchange)
+        except (AssumptionsMissing, ValuationUnavailable) as exc:
+            return {"ok": False, "reason": str(exc)}
+        except Exception as exc:  # noqa: BLE001 - a tool must not crash the stream
+            # An unknown ticker, a network fault, a malformed filing: the caller
+            # gets a reason rather than a broken transport.
+            return {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
+
+
+def _cost_of_capital(ticker: str, exchange: str) -> dict[str, Any]:
+    import yfinance as yf
+    from concall_intel.ingestion.financials import fetch_xbrl_periods
+
+    from equity_research.beta import fetch_prices, regression_beta
+    from equity_research.capital import cost_of_debt, tax_profile
+    from equity_research.india import india_capm, wacc, yahoo_symbol
+
+    assumptions = load_assumptions()
+    symbol = yahoo_symbol(ticker, exchange=exchange)
+    periods = fetch_xbrl_periods(ticker.upper(), limit=8)
+
+    stock, index = fetch_prices(symbol, frequency="W", years=5)
+    beta = regression_beta(stock, index, frequency="W", benchmark="^NSEI")
+
+    cod = cost_of_debt(periods)
+    tax = tax_profile(periods)
+    cost_of_equity = india_capm(
+        risk_free=assumptions.risk_free,
+        beta=beta.value,
+        equity_risk_premium=assumptions.erp,
+    )
+
+    info = yf.Ticker(symbol).info
+    equity_value = info.get("marketCap")
+    gearing = (info.get("totalDebt") or 0) / equity_value if equity_value else 0.0
+    debt_value = equity_value * gearing if equity_value else 0.0
+
+    capital = (
+        wacc(
+            cost_of_equity=cost_of_equity,
+            cost_of_debt=cod.rate,
+            equity_value=equity_value,
+            debt_value=debt_value,
+            tax_rate=tax.statutory,
+        )
+        if cod is not None and equity_value
+        else None
+    )
+
+    return {
+        "ok": True,
+        "ticker": ticker.upper(),
+        "symbol": symbol,
+        "cost_of_equity": cost_of_equity,
+        "wacc": capital,
+        "beta": {
+            "value": beta.value,
+            "r_squared": beta.r_squared,
+            "observations": beta.observations,
+            "weak_fit": beta.is_weak,
+            "benchmark": beta.benchmark,
+        },
+        "cost_of_debt": None if cod is None else cod.rate,
+        "tax": {
+            "effective": tax.effective,
+            "statutory": tax.statutory,
+        },
+        "assumptions": {
+            "risk_free_clean": assumptions.risk_free.clean,
+            "erp": assumptions.erp,
+            "as_of": assumptions.as_of.isoformat(),
+            "age_days": assumptions.age_days,
+            "stale": assumptions.is_stale,
+        },
+        "caveats": [
+            note
+            for note in (
+                None if cod is not None else "cost of debt unavailable; WACC omitted",
+                "beta is weakly determined (low r-squared)"
+                if beta.is_weak
+                else None,
+            )
+            if note
+        ],
+    }
+
+
+
+@mcp.tool()
+def dcf(
+    ticker: str,
+    growth_rate: float,
+    terminal_growth: float,
+    years: int = 10,
+    exchange: str = "NSE",
+) -> dict[str, Any]:
+    """Discounted cash flow on free cash flow to the firm.
+
+    Refuses rather than guesses: a lender (bank, NBFC) is declined outright because
+    debt is raw material for it, and a negative cash-flow base is declined because
+    an enterprise value from it would be fiction. Cyclicals are valued with a
+    mid-cycle margin warning attached.
+
+    Terminal growth is capped at the clean risk-free rate. A perpetuity growing
+    faster than the rate it is discounted at outgrows the economy it sells into.
+
+    Args:
+        ticker: NSE symbol, e.g. ``LUPIN``
+        growth_rate: annual FCFF growth over the explicit forecast, as a decimal
+        terminal_growth: perpetual growth after the forecast, as a decimal
+        years: explicit forecast length, 1-40
+        exchange: ``NSE`` only
+    """
+    with _quiet():
+        try:
+            return _dcf(ticker, growth_rate, terminal_growth, years, exchange)
+        except (AssumptionsMissing, DCFError, UnsupportedBusiness,
+                ValuationUnavailable) as exc:
+            return {"ok": False, "reason": str(exc)}
+        except Exception as exc:  # noqa: BLE001 - a tool must not crash the stream
+            return {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
+
+
+def _dcf(
+    ticker: str, growth_rate: float, terminal_growth: float, years: int, exchange: str
+) -> dict[str, Any]:
+    import yfinance as yf
+    from concall_intel.ingestion.financials import fetch_xbrl_periods
+
+    from equity_research.beta import fetch_prices, regression_beta
+    from equity_research.capital import cost_of_debt, tax_profile
+    from equity_research.dcf import discounted_cash_flow, twelve_months
+    from equity_research.india import india_capm, wacc, yahoo_symbol
+
+    symbol = yahoo_symbol(ticker, exchange=exchange)
+    info = yf.Ticker(symbol).info
+
+    # Refuse a lender before doing any work, so the reason is unambiguous.
+    check_business_type(info.get("sector"), info.get("industry"))
+
+    assumptions = load_assumptions()
+    periods = fetch_xbrl_periods(ticker.upper(), limit=8)
+
+    cfo = twelve_months(periods, "cfo")
+    capex = twelve_months(periods, "capex")
+    if cfo is None or capex is None:
+        return {
+            "ok": False,
+            "reason": (
+                "no twelve-month cash-flow window; Indian filings report cash flow "
+                "semi-annually, so at least a full year or two half-years are needed"
+            ),
+        }
+    base_fcff = cfo.value - capex.value
+
+    stock, index = fetch_prices(symbol, frequency="W", years=5)
+    beta = regression_beta(stock, index, frequency="W", benchmark="^NSEI")
+    cod = cost_of_debt(periods)
+    tax = tax_profile(periods)
+    if cod is None:
+        return {"ok": False, "reason": "cost of debt unavailable, so WACC cannot be built"}
+
+    cost_of_equity = india_capm(
+        risk_free=assumptions.risk_free, beta=beta.value,
+        equity_risk_premium=assumptions.erp,
+    )
+    equity_value = info.get("marketCap")
+    debt_value = info.get("totalDebt") or 0.0
+    capital = wacc(
+        cost_of_equity=cost_of_equity, cost_of_debt=cod.rate,
+        equity_value=equity_value, debt_value=debt_value, tax_rate=tax.statutory,
+    )
+
+    result = discounted_cash_flow(
+        base_fcff=base_fcff,
+        wacc=capital,
+        terminal_growth=terminal_growth,
+        risk_free=assumptions.risk_free.clean,
+        years=years,
+        growth_rate=growth_rate,
+        net_debt=debt_value - (info.get("totalCash") or 0.0),
+        shares=info.get("sharesOutstanding"),
+        cyclical=check_business_type(info.get("sector"), info.get("industry")) is not None,
+    )
+
+    price = info.get("currentPrice")
+    return {
+        "ok": True,
+        "ticker": ticker.upper(),
+        "equity_value": result.equity_value,
+        "value_per_share": result.value_per_share,
+        "market_price": price,
+        "upside": (
+            result.value_per_share / price - 1
+            if result.value_per_share and price
+            else None
+        ),
+        "wacc": result.wacc,
+        "terminal_growth": result.terminal_growth,
+        "terminal_share": result.terminal_share,
+        "base_fcff": result.base_fcff,
+        "window": {"cfo": cfo.value, "capex": capex.value, "months": cfo.months},
+        "warning": result.warning,
+        "assumptions": {
+            "risk_free_clean": assumptions.risk_free.clean,
+            "erp": assumptions.erp,
+            "as_of": assumptions.as_of.isoformat(),
+            "stale": assumptions.is_stale,
+        },
+    }
+
+
+
+@mcp.tool()
+def peer_comparison(ticker: str, peers: list[str], exchange: str = "NSE") -> dict[str, Any]:
+    """Compare an Indian company's multiples against a peer set.
+
+    The target is excluded from its own benchmark, and negative or missing
+    multiples are dropped before the median, since a loss-making peer has no
+    meaningful P/E. A comparison flagged ``outside_peer_range`` is a fact to
+    investigate, not a data error.
+
+    Args:
+        ticker: NSE symbol of the company being valued
+        peers: NSE symbols to compare against; the target must be among them
+        exchange: ``NSE`` only
+    """
+    with _quiet():
+        try:
+            return _peer_comparison(ticker, peers, exchange)
+        except Exception as exc:  # noqa: BLE001 - a tool must not crash the stream
+            return {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
+
+
+def _peer_comparison(ticker: str, peers: list[str], exchange: str) -> dict[str, Any]:
+    import yfinance as yf
+
+    from equity_research.india import yahoo_symbol
+    from equity_research.peers import PeerSetError, compare_multiples
+
+    target = yahoo_symbol(ticker, exchange=exchange)
+    symbols = {p: yahoo_symbol(p, exchange=exchange) for p in peers}
+    if target not in symbols.values():
+        symbols[ticker] = target
+
+    fundamentals = {sym: yf.Ticker(sym).info for sym in symbols.values()}
+    try:
+        comparisons = compare_multiples(target, fundamentals)
+    except PeerSetError as exc:
+        return {"ok": False, "reason": str(exc)}
+
+    return {
+        "ok": True,
+        "ticker": ticker.upper(),
+        "peer_count": len(fundamentals) - 1,
+        "multiples": {
+            name: {
+                "target": comp.target,
+                "peer_median": comp.peer_median,
+                "premium_to_peers": comp.premium_to_peers,
+                "peer_range": [comp.peer_min, comp.peer_max],
+                "outside_peer_range": comp.is_outlier,
+                "description": comp.describe(),
+            }
+            for name, comp in comparisons.items()
+        },
+        "note": (
+            "A premium or discount is a prompt to investigate, not a verdict. "
+            "Multiples ignore growth, capital intensity and accounting differences."
+        ),
+    }
+
+
+@mcp.tool()
+def statements_for(ticker: str, exchange: str = "NSE") -> dict[str, Any]:
+    """Twelve-month statements and shares outstanding, from the exchange's XBRL.
+
+    Cash flow is reported semi-annually in Indian filings even when the P&L is
+    quarterly, so the window is built from reported spans rather than a count of
+    quarters. Bars are in rupees.
+
+    Args:
+        ticker: NSE symbol, e.g. ``LUPIN``
+        exchange: ``NSE`` only
+    """
+    with _quiet():
+        try:
+            return _statements_for(ticker, exchange)
+        except Exception as exc:  # noqa: BLE001 - a tool must not crash the stream
+            return {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
+
+
+def _statements_for(ticker: str, exchange: str) -> dict[str, Any]:
+    from concall_intel.ingestion.financials import fetch_xbrl_periods
+
+    from equity_research.dcf import twelve_months
+    from equity_research.india import yahoo_symbol
+
+    periods = fetch_xbrl_periods(ticker.upper(), limit=8)
+    latest = max(
+        (p for p in periods if p.total_assets is not None),
+        key=lambda p: p.period_end,
+        default=None,
+    )
+    cfo = twelve_months(periods, "cfo")
+    capex = twelve_months(periods, "capex")
+
+    return {
+        "ok": True,
+        "ticker": ticker.upper(),
+        "symbol": yahoo_symbol(ticker, exchange=exchange),
+        "periods": [
+            {
+                "period_end": p.period_end.isoformat(),
+                "quarter": p.quarter,
+                "statement_months": p.statement_months,
+                "revenue": p.revenue,
+                "ebitda": p.ebitda,
+                "pat": p.pat,
+                "shares_outstanding": p.shares_outstanding,
+            }
+            for p in sorted(periods, key=lambda p: p.period_end, reverse=True)
+        ],
+        "twelve_month": {
+            "cfo": None if cfo is None else cfo.value,
+            "capex": None if capex is None else capex.value,
+            "fcff": None
+            if (cfo is None or capex is None)
+            else cfo.value - capex.value,
+        },
+        "balance_sheet_at": latest.period_end.isoformat() if latest else None,
+        "note": "Figures are rupees. Cash flow exists only in the half-yearly filings.",
+    }
+
+
+def main() -> None:
+    """Console entrypoint: ``equity-mcp``.
+
+    Defaults to stdio because that is what a desktop MCP client spawns. HTTP is
+    opt-in for a long-lived endpoint; the port is only meaningful there, so it is
+    reported as ignored under stdio rather than silently doing nothing.
+    """
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        prog="equity-mcp",
+        description="MCP server for Indian equity valuation.",
+    )
+    parser.add_argument(
+        "--transport", choices=("stdio", "http"), default="stdio",
+        help="stdio (default; what a desktop client spawns) or http",
+    )
+    parser.add_argument("--port", type=int, default=8080, help="Port for --transport http")
+    parser.add_argument("--host", default="0.0.0.0", help="Bind address for --transport http")
+    args = parser.parse_args()
+
+    if args.transport == "stdio":
+        if args.port != 8080:
+            _log("--port is ignored with --transport stdio")
+        _log("equity-research MCP server listening on stdio")
+        mcp.run(transport="stdio")
+        return
+
+    _log(f"equity-research MCP server listening on http://{args.host}:{args.port}")
+    mcp.run(transport="streamable-http", host=args.host, port=args.port)
+
+
+if __name__ == "__main__":
+    main()
+

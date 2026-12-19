@@ -201,6 +201,42 @@ local 0.602 vs bottom-up 0.422, spread -0.180
 The gap warning fired, which is the guard doing its job: two defensible methods
 disagree by 0.198, so neither should be trusted without review.
 
+## MCP server
+
+```bash
+equity-mcp                      # stdio, what a desktop client spawns
+equity-mcp --transport http --port 8080
+```
+
+Register under `mcp.servers.<name>` with `type: "local"` in OpenWork. A bare
+`mcp.<name>` is the V1 config form and is **silently ignored**.
+
+Five tools:
+
+| Tool | Returns |
+|---|---|
+| `get_assumptions` | Clean Rf with its G-Sec derivation, ERP, `as_of`, `age_days`, `stale` |
+| `cost_of_capital` | Ke, WACC, beta with `r_squared`/`weak_fit`, cost of debt, effective vs statutory tax |
+| `dcf` | EV, equity, per-share, `terminal_share`, `upside` vs market, mid-cycle warning |
+| `peer_comparison` | Multiples vs peer median, `outside_peer_range` flag |
+| `statements_for` | Twelve-month window and shares, from the exchange XBRL |
+
+**Every payload carries its provenance** — the rate with the yield it came from, the
+assumptions with their age. An agent quoting a number cannot help but see how old it
+is.
+
+**Refusals are data, not errors.** A bank, a negative cash-flow base, an unknown
+ticker: all return `ok: false` with a reason, because a raised exception over a
+protocol transport is a broken connection rather than a usable answer.
+
+**stdout belongs to the protocol.** Dependencies log freely; `_quiet()` redirects
+anything they print to stderr for the duration of a call. A stray `print` would
+corrupt the JSON-RPC stream and the client would see a server that connects but never
+answers.
+
+Verified by an interactive stdio session: `initialize` → `tools/call` returns
+`ok: true` with `clean 5.37% (G-Sec 7.24% - default spread 1.87%, ccil)`.
+
 ## Status
 
 All five valuation phases are built, plus peer-relative comparison: sourced
