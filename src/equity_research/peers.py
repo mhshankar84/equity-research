@@ -44,7 +44,13 @@ class PeerSetError(ValueError):
 
 @dataclass(frozen=True)
 class PeerBeta:
-    """An industry beta built from peers and relevered to the target's gearing."""
+    """An industry beta built from peers and relevered to the target's gearing.
+
+    A ``PeerBeta`` only exists if the peer set passed validation - too few peers or
+    too much dispersion raises :class:`PeerSetError` in :func:`peer_beta` rather than
+    being carried here as a flag. That keeps one place to look when asking "was this
+    reliable", and stops a caveat being ignored downstream.
+    """
 
     unlevered_median: float
     relevered: float
@@ -56,18 +62,12 @@ class PeerBeta:
     #: single unusual peer is visible rather than hidden by the trimmed statistic.
     raw_spread: float = 0.0
 
-    @property
-    def is_reliable(self) -> bool:
-        """False when the peers disagree too much to be one industry."""
-        return self.peer_count >= MIN_PEERS and self.spread <= MAX_BETA_SPREAD
-
     def describe(self) -> str:
-        flag = "" if self.is_reliable else " (unreliable: peers too dispersed)"
         return (
             f"unlevered median {self.unlevered_median:.3f} from {self.peer_count} "
             f"peers (IQR spread {self.spread:.3f}, full range {self.raw_spread:.3f}), "
             f"relevered to {self.relevered:.3f} at D/E {self.debt_to_equity:.2f}, "
-            f"tax {self.tax_rate:.2%}{flag}"
+            f"tax {self.tax_rate:.2%}"
         )
 
 

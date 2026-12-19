@@ -87,9 +87,21 @@ def test_a_single_outlier_does_not_reject_the_peer_set():
         [_beta(0.519), _beta(0.560), _beta(0.602), _beta(0.639), _beta(0.777)],
         tax_rate=TAX, debt_to_equity=0.0,
     )
-    assert result.is_reliable is True
+    # It was accepted, and both spreads are visible so the outlier stays apparent.
+    assert result.peer_count == 5
     assert result.raw_spread == pytest.approx(0.258)
     assert result.spread < result.raw_spread
+
+
+def test_no_peer_beta_exists_without_passing_validation():
+    """Reliability is enforced by raising, not carried as a flag to be ignored."""
+    with pytest.raises(PeerSetError):
+        peer_beta([_beta(0.5), _beta(0.6)], tax_rate=TAX, debt_to_equity=0.0)
+    with pytest.raises(PeerSetError):
+        peer_beta(
+            [_beta(0.20), _beta(0.90), _beta(1.10), _beta(1.30), _beta(1.40)],
+            tax_rate=TAX, debt_to_equity=0.0,
+        )
 
 
 def test_target_absent_from_the_peer_set_is_refused():
