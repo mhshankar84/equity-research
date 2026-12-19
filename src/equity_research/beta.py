@@ -42,6 +42,10 @@ MIN_OBSERVATIONS = 30
 #: Chosen from the measured range above: every name tested sits under 0.5.
 WEAK_R2 = 0.10
 
+#: US indices. Refused as a benchmark for an Indian stock, but correct for a US
+#: one - which is what a global peer beta is regressed against.
+US_INDEXES = {"SPY", "^GSPC", "^DJI", "^IXIC", "VOO", "IVV"}
+
 
 @dataclass(frozen=True)
 class Beta:
@@ -93,6 +97,7 @@ def regression_beta(
     frequency: Frequency = "W",
     benchmark: str = "^NSEI",
     window_years: float | None = None,
+    market: str = "IN",
 ) -> Beta:
     """Ordinary least squares of stock returns on index returns.
 
@@ -106,15 +111,21 @@ def regression_beta(
 
     The benchmark series must be the index actually intended. No fallback to another
     index is attempted: a beta against the wrong market looks perfectly valid.
+
+    ``market`` declares which market the *stock* trades in, and defaults to
+    ``"IN"`` because that is the case this project exists for. A US benchmark is
+    refused for an Indian stock — the mistake worth preventing — but is allowed for
+    a US stock, which is what global peer betas need.
     """
     if frequency not in _INTERVALS:
         raise ValueError(f"unsupported frequency {frequency!r}; use D, W or M")
-    if benchmark.strip().upper() in {"SPY", "^GSPC"}:
-        # Guarding the specific mistake this project was built to prevent. A caller
-        # who really wants a US benchmark can pass a different label deliberately.
+    if market.upper() in {"IN", "INDIA"} and benchmark.strip().upper() in US_INDEXES:
+        # Guarding the specific mistake this project was built to prevent: a US
+        # index explains little of an NSE stock's movement, and the resulting beta
+        # looks entirely valid.
         raise ValueError(
             f"benchmark {benchmark!r} is a US index; an Indian beta needs ^NSEI or "
-            "^BSESN. Pass the Indian index, or rename the series if US is intended."
+            "^BSESN. Pass the Indian index, or pass market='US' for a US stock."
         )
 
     stock = _returns(stock_prices)

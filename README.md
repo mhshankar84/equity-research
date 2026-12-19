@@ -156,6 +156,51 @@ raw FCFF. Normalise it — multi-year average operating margin, and a reinvestme
 derived from `g / ROIC` — so a working-capital windfall in the base year cannot
 compound into perpetuity.
 
+## Bottom-up beta, and the book-equity trap
+
+`global_beta()` borrows the industry's beta when a single stock's regression is too
+noisy — LUPIN's r² is 0.109.
+
+**Gearing must be market value.** Yahoo's `debtToEquity` divides by *book* equity,
+which badly overstates leverage for a company trading far above book:
+
+| Peer | `debtToEquity/100` | `totalDebt/marketCap` |
+|---|---|---|
+| NVS | 1.286 | **0.172** |
+| GSK | 1.296 | **0.247** |
+
+For Novartis that is a **7.5× overstatement**. Unlevering with the book ratio gave a
+median beta of **0.226** against **0.354** on market values — a 57% understatement
+that would have flowed straight into the cost of equity.
+
+**Tax is statutory, not accounting.** Hamada's `t` is the marginal shield on interest.
+Yahoo's `taxRate` is a backward-looking effective rate that goes negative under
+patent-box regimes; a negative `t` distorts the shield. `STATUTORY_TAX` covers 13
+jurisdictions and raises on an unknown country rather than falling back.
+
+**Dual listings are deduplicated** — `NVS` and `NOVN.SW` are one company, and counting
+both would weight it 40% of a five-peer median.
+
+### Two benchmarks, reported together
+
+| Benchmark | avg r² | betas |
+|---|---|---|
+| `^GSPC` S&P 500 | 0.081 | 0.32–0.50 |
+| `XLV` healthcare sector | 0.364 | 0.84–0.95 |
+
+Market-based is **primary** (Damodaran-standard, and the median across peers is what
+makes each noisy fit usable); sector-based is the **cross-check**, because its fit is
+far better and a widening gap is a signal. Live LUPIN result:
+
+```
+unlevered median 0.354 from 5 peers (spread 0.105), relevered to 0.422
+sector cross-check 0.553 (gap -0.198)  <- warns: exceeds 0.15
+local 0.602 vs bottom-up 0.422, spread -0.180
+```
+
+The gap warning fired, which is the guard doing its job: two defensible methods
+disagree by 0.198, so neither should be trusted without review.
+
 ## Status
 
 All five valuation phases are built, plus peer-relative comparison: sourced

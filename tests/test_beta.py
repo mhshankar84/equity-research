@@ -81,12 +81,30 @@ def test_noise_around_zero_beta_gives_low_r_squared():
 
 # -- refusal ----------------------------------------------------------------
 
-def test_us_benchmark_is_rejected():
-    """The exact mistake this project exists to prevent."""
+def test_us_benchmark_is_rejected_for_an_indian_stock():
+    """The exact mistake this project exists to prevent.
+
+    A US index explains little of an NSE stock's movement, and the resulting beta
+    looks entirely valid.
+    """
     prices = _series_from_returns(_rng().normal(0, 0.01, 100))
     for bad in ("SPY", "spy", "^GSPC"):
         with pytest.raises(ValueError, match="US index"):
             regression_beta(prices, prices, benchmark=bad)
+
+
+def test_us_benchmark_is_allowed_for_a_us_stock():
+    """A global peer is regressed against its own market, which is the point.
+
+    Refusing ^GSPC unconditionally would have blocked the entire bottom-up beta
+    calculation, since global peers genuinely trade in the US.
+    """
+    prices = _series_from_returns(_rng().normal(0, 0.01, 100))
+    result = regression_beta(
+        prices, prices, benchmark="^GSPC", market="US"
+    )
+    assert result.value == pytest.approx(1.0)
+    assert result.benchmark == "^GSPC"
 
 
 def test_disjoint_dates_are_refused():

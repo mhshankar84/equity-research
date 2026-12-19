@@ -3,9 +3,9 @@
 Everything needed to continue after a chat compaction. Figures here were measured
 against the repos and live data, not recalled.
 
-**Status: 5 of 6 phases done.** Formulas are **verified** against a published
-valuation (§5), and the DCF exists with its India guardrails. The MCP server does
-**not** exist yet — it is Phase F, the last one.
+**Status: 6 of 7 phases done.** Formulas are **verified** against a published
+valuation (§5), the DCF exists, and bottom-up beta is built. Only the **MCP server**
+(Phase F) remains.
 
 ---
 
@@ -36,8 +36,8 @@ Two repos matter:
 | **C** | λ revenue exposure | ✅ `exposure.py`, 17 tests |
 | **B** | Verification vs Damodaran | ✅ `verification.py`, 11 tests |
 | **D** | DCF + capped terminal growth | ✅ `dcf.py`, 26 tests |
-| **E** | Bottom-up global beta | ⬜ **next** |
-| **F** | MCP server | ⬜ |
+| **E** | Bottom-up global beta | ✅ `global_beta.py`, 19 tests |
+| **F** | MCP server | ⬜ **next** |
 
 Order agreed with the user: **A → C → B → D → E → F**. B sits before D so the cost
 of capital is locked before `dcf.py` discounts with it. F is last so its schemas
@@ -211,17 +211,36 @@ problem, not a bad cash flow. Two improvements would firm this up:
 *Correction: an earlier version of this file said "3.07kcr of revenue". The figure is
 30,746cr — the number was misread by a factor of ten when dividing by 1e7.*
 
-### Phase E — bottom-up beta (next)
+### Phase E — bottom-up beta ✅ DONE
 
-- `global_beta()`: global industry peers → unlever → median → relever at Indian
-  D/E and 25.17% tax.
-- Needs an **explicit ticker-normalization table** (`.NS`, `.SW`, ADRs like `NVS`)
-  — bare names do not resolve reliably (`NOVARTIS` returned a one-key dict).
-- **Raise if fewer than 5 peers resolve**, so a 1-peer median cannot masquerade as
-  an industry beta.
-- Report local regression **and** bottom-up with the spread between them; never
-  silently prefer one.
-- Damodaran's `Industry Average Beta (Global)` sheet is a usable fallback dataset.
+Built as `global_beta.py`: `PeerBetaInput`, `global_beta()`, `deduplicate()`,
+`cash_adjust()`, `unlevered_from_peer()`, `canonical_ticker()`, `STATUTORY_TAX`.
+
+**The bug that mattered — book vs market gearing.** Yahoo's `debtToEquity` divides by
+*book* equity, which is wildly wrong for a company trading far above book:
+
+    peer   debtToEquity/100   totalDebt/marketCap
+    NVS    1.286              0.172     <- 7.5x overstatement
+    GSK    1.296              0.247
+
+Unlevering on book ratios gave median 0.226; on market values 0.354 — a **57%**
+understatement heading straight into Ke. Use `totalDebt / marketCap`, never
+`debtToEquity / 100`.
+
+**Sector-rescaled is a cross-check, not the primary.** Market-based (^GSPC) is the
+Damodaran-standard construction and the median across peers is what makes each noisy
+fit usable. Sector ETF betas fit far better (r² 0.364 vs 0.081) but estimation errors
+compound when two OLS betas are multiplied, so it is reported alongside with a
+warning when the gap exceeds 0.15.
+
+**Live result:** unlevered median 0.354 from 5 peers, relevered to 0.422 at D/E 0.26;
+sector cross-check 0.553 (gap −0.198, warned); local regression 0.602. The spread of
+0.180 between local and bottom-up is itself worth reviewing.
+
+**Open question:** is a *global* peer set right for an Indian pharma at all? An
+India-specific or emerging-market peer set would avoid importing US pharma's risk
+profile. Damodaran's `Industry Average Beta (Global)` sheet is available as a
+cross-check.
 
 ### Phase F — MCP server (LAST, deliberately)
 
@@ -283,9 +302,8 @@ because none exists yet (Phase D).
 
 1. Read this file, then `README.md`, then `assumptions.toml`.
 2. `cd ~/github/equity-research && ./.venv/bin/python -m pytest tests/ -q`
-   — expect **160 passed, 6 deselected**.
+   — expect **180 passed, 6 deselected**.
 3. Confirm both repos are level with their remotes.
-4. Start **Phase E** (§7): `global_beta()` — global peers, explicit ticker
-   normalisation, raise below 5 resolved peers, report local vs bottom-up spread.
-5. Then **Phase F**, the MCP server, whose schemas can now be final.
+4. Start **Phase F**: the MCP server. Every schema can now be final — `RiskFree`,
+   `RevenueExposure`, `ValuationUnavailable`, `DCFError`, `GlobalBeta` all exist.
 
