@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from equity_research.assumptions import RiskFree
 from equity_research.india import (
     NIFTY_50,
     india_capm,
@@ -54,20 +55,30 @@ def test_toolkit_kwargs_use_an_indian_benchmark():
 # -- CAPM and WACC ----------------------------------------------------------
 
 def test_capm_uses_the_indian_risk_free_rate():
-    cost = india_capm(risk_free=0.069, beta=1.2, equity_risk_premium=0.07)
-    # 0.069 + 1.2 * 0.07
-    assert cost == pytest.approx(0.153)
+    clean = RiskFree(clean=0.053735, raw=0.072413, default_spread=0.018678)
+    cost = india_capm(risk_free=clean, beta=1.2, equity_risk_premium=0.07)
+    # 0.053735 + 1.2 * 0.07
+    assert cost == pytest.approx(0.137735)
 
 
-def test_capm_warns_when_risk_free_is_omitted():
-    """Omitting it must not silently inherit a stale constant."""
-    with pytest.warns(DeprecationWarning, match="INDIA_10Y_G_SEC"):
-        india_capm(beta=1.2, equity_risk_premium=0.07)
+def test_capm_rejects_a_bare_float_risk_free():
+    """A raw G-Sec yield here double-counts sovereign risk, and 5.4% vs 7.2% is
+    not distinguishable by inspection."""
+    with pytest.raises(TypeError, match="RiskFree"):
+        india_capm(risk_free=0.072413, beta=1.2, equity_risk_premium=0.07)
+
+
+def test_capm_accepts_a_float_only_when_declared_clean():
+    assert india_capm(
+        risk_free=0.05, beta=1.0, equity_risk_premium=0.07, assume_clean=True
+    ) == pytest.approx(0.12)
 
 
 def test_capm_rejects_missing_inputs():
     with pytest.raises(ValueError, match="required"):
-        india_capm(risk_free=0.069, beta=None, equity_risk_premium=0.07)
+        india_capm(
+            risk_free=RiskFree(0.05, 0.05, 0.0), beta=None, equity_risk_premium=0.07
+        )
 
 
 def test_wacc_applies_the_debt_tax_shield():

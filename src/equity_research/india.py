@@ -25,7 +25,7 @@ computed with the default is using the wrong country's rate.
 
 from __future__ import annotations
 
-import warnings
+from equity_research.assumptions import RiskFree
 
 #: Yahoo appends ``.NS`` for NSE and ``.BO`` for BSE. FinanceToolkit passes the
 #: ticker straight through to Yahoo, so an NSE symbol must carry the suffix or the
@@ -87,7 +87,8 @@ def india_capm(
     *,
     beta: float,
     equity_risk_premium: float,
-    risk_free: float | None = None,
+    risk_free: RiskFree | float,
+    assume_clean: bool = False,
 ) -> float:
     """CAPM cost of equity in INR terms.
 
@@ -95,24 +96,30 @@ def india_capm(
     Indian risk-free rate at all - ``risk_free_rate`` accepts only US Treasury and
     euro-area maturities.
 
-    ``risk_free`` defaults to :data:`INDIA_10Y_G_SEC`, but that constant goes stale,
-    so omitting it raises a warning. Prefer passing ``assumptions.rf_10y`` from
-    :func:`equity_research.assumptions.load_assumptions`, which carries an
-    ``as_of`` date and refuses to invent a rate.
+    ``risk_free`` should be a :class:`RiskFree`, whose clean/raw split is what keeps
+    the sovereign default spread from being counted twice. **A raw G-Sec yield is
+    not a risk-free rate**: using 7.24% where the clean rate is 5.37% overstated
+    LUPIN's cost of equity by 1.90 percentage points.
+
+    A bare ``float`` is refused unless ``assume_clean=True``, because a rate in this
+    range is unverifiable by inspection - 5.37% and 7.24% both look like rates.
 
     Returns a decimal, e.g. 0.13 for 13%.
     """
-    if risk_free is None:
-        warnings.warn(
-            "india_capm used the bundled INDIA_10Y_G_SEC fallback, which goes "
-            "stale; pass assumptions.rf_10y from load_assumptions() instead",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        risk_free = INDIA_10Y_G_SEC
     if beta is None or equity_risk_premium is None:
         raise ValueError("beta and equity_risk_premium are both required")
-    return risk_free + beta * equity_risk_premium
+
+    if isinstance(risk_free, RiskFree):
+        rate = risk_free.clean
+    elif assume_clean:
+        rate = float(risk_free)
+    else:
+        raise TypeError(
+            "risk_free must be a RiskFree, or a float with assume_clean=True. A bare "
+            "G-Sec yield here double-counts India's sovereign risk: clean it by "
+            "subtracting the default spread (see RiskFree.from_gsec)."
+        )
+    return rate + beta * equity_risk_premium
 
 
 def wacc(

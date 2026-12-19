@@ -8,14 +8,23 @@
 # tenor-wise indicative yields on 2026-12-18. Do NOT take the row labelled "10Y"
 # on that page: it is a Madhya Pradesh state loan at 7.92%, 68bp too high. The
 # benchmark G-Sec row is the one marked "9Y-10Y" with a "GS <year>" description.
-rf_10y = 0.072413
+gsec_yield = 0.072413
 rf_source = "ccil"
+
+# India's rating-based sovereign default spread (Damodaran ctryprem.xlsx, column D,
+# Moody's Baa3). Subtracting it turns the G-Sec yield into a risk-free rate:
+# 7.2413% - 1.8678% = 5.3735%. Leaving it in double-counts sovereign risk, because
+# the country premium is already inside the ERP below.
+default_spread = 0.018678
+
+# The clean rate, stored so a reader sees the result as well as the derivation.
+# It must equal gsec_yield - default_spread; RiskFree enforces that identity.
+rf_10y = 0.053735
 
 # India equity risk premium from Damodaran's ctryprem.xlsx, read 2026-12-18.
 # Total 7.075% = mature market 4.230% + India country risk 2.845% (Moody's Baa3).
 # The decomposition is what makes it auditable; refresh with
-# `fetch_erp("India")` rather than editing by guesswork. Before this was wired the
-# value here was a 6.45% placeholder, 63bp under the real figure.
+# `fetch_erp("India")` rather than editing by guesswork.
 erp = 0.0707535868
 erp_source = "damodaran"
 

@@ -69,6 +69,17 @@ class CountryERP:
     mature_market: float
     country_risk: float
     country: str
+    #: India's rating-based **sovereign default spread** (column D of Damodaran's
+    #: sheet). This is the piece that turns a G-Sec yield into a clean risk-free
+    #: rate: the G-Sec carries the sovereign's default risk, the risk-free rate
+    #: by definition does not.
+    #:
+    #: Read directly rather than derived by dividing the country risk premium by a
+    #: relative-volatility multiplier. Verified consistent: 2.8454% / 1.8678% =
+    #: 1.5234, which is exactly the "Average Relative Volatility" on the companion
+    #: sheet. Taking D is the stronger route because it needs no assumption.
+    default_spread: float = 0.0
+    rating: str = ""
 
     @property
     def total(self) -> float:
@@ -77,7 +88,8 @@ class CountryERP:
     def describe(self) -> str:
         return (
             f"{self.total:.2%} for {self.country} "
-            f"= mature {self.mature_market:.2%} + country risk {self.country_risk:.2%}"
+            f"= mature {self.mature_market:.2%} + country risk {self.country_risk:.2%} "
+            f"(default spread {self.default_spread:.2%}, {self.rating})"
         )
 
 
@@ -153,11 +165,13 @@ def fetch_gsec(html: str | None = None) -> GSecYield:
 
 
 #: Column letters in the "ERPs by country" sheet, verified against the header row:
-#: E is "Total Equity Risk Premium", F is "Country Risk Premium" (both rating-based).
+#: C is "Moody's rating", D is "Rating-based Default Spread", E is "Total Equity
+#: Risk Premium", F is "Country Risk Premium".
 _ERP_TOTAL_COL = "E"
 _ERP_COUNTRY_COL = "F"
 _ERP_COUNTRY_NAME_COL = "A"
 _ERP_RATING_COL = "C"
+_ERP_DEFAULT_SPREAD_COL = "D"
 
 #: The workbook is a zip of XML, so openpyxl is not needed to read it. The sheet is
 #: located by name rather than index, since Damodaran reorders tabs.
@@ -245,10 +259,21 @@ def parse_damodaran(workbook: bytes, country: str = "India") -> CountryERP | Non
             # A country premium larger than the total, or an implausible ERP,
             # means the columns have moved. Refuse rather than report nonsense.
             return None
+        default_spread = 0.0
+        try:
+            default_spread = float(cells[_ERP_DEFAULT_SPREAD_COL])
+        except (KeyError, ValueError):
+            # Optional: an older workbook may lack it. The clean risk-free rate
+            # then cannot be derived, which the caller must handle explicitly.
+            default_spread = 0.0
+        if not 0 <= default_spread <= 0.10:
+            return None
         return CountryERP(
             mature_market=total - country_risk,
             country_risk=country_risk,
             country=cells[_ERP_COUNTRY_NAME_COL].strip(),
+            default_spread=default_spread,
+            rating=cells.get(_ERP_RATING_COL, "").strip(),
         )
     return None
 

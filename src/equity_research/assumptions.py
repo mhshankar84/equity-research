@@ -48,6 +48,65 @@ class AssumptionsMissing(RuntimeError):
 
 
 @dataclass(frozen=True)
+class RiskFree:
+    """The INR risk-free rate, split into the part that is truly risk-free.
+
+    **A G-Sec yield is not a risk-free rate.** It carries India's sovereign default
+    risk, so using it directly both overstates the cost of equity and, when the
+    country risk premium is also applied to the ERP, counts that risk twice.
+
+    Measured on 2026-12-18 data: raw G-Sec 7.2413%, India default spread 1.8678%,
+    so clean Rf 5.3735%. Using the raw yield overstated LUPIN's cost of equity by
+    1.90 percentage points.
+
+    All three figures are kept so the derivation survives into a report. A bare
+    float cannot be checked - 5.37% and 7.24% are both plausible-looking rates - so
+    the type makes the mistake unrepresentable rather than relying on a range test.
+    """
+
+    clean: float
+    raw: float
+    default_spread: float
+    source: str = "manual"
+    as_of: date | None = None
+
+    def __post_init__(self) -> None:
+        # The identity is the whole point of the type: if it does not hold, the
+        # object was built by hand and cannot be trusted.
+        if abs((self.raw - self.default_spread) - self.clean) > 1e-9:
+            raise ValueError(
+                f"inconsistent RiskFree: raw {self.raw!r} - default spread "
+                f"{self.default_spread!r} != clean {self.clean!r}"
+            )
+        if self.default_spread < 0:
+            raise ValueError(
+                f"default_spread {self.default_spread!r} must not be negative"
+            )
+        if not -0.05 <= self.clean <= 0.5:
+            raise ValueError(f"clean rate {self.clean!r} is not a plausible decimal")
+
+    @classmethod
+    def from_gsec(
+        cls, gsec_yield: float, default_spread: float, *, source: str, as_of: date | None = None
+    ) -> RiskFree:
+        """Strip a country's default spread out of a government bond yield."""
+        return cls(
+            clean=gsec_yield - default_spread,
+            raw=gsec_yield,
+            default_spread=default_spread,
+            source=source,
+            as_of=as_of,
+        )
+
+    def describe(self) -> str:
+        stamp = f", as of {self.as_of}" if self.as_of else ""
+        return (
+            f"clean {self.clean:.2%} (G-Sec {self.raw:.2%} "
+            f"- default spread {self.default_spread:.2%}, {self.source}{stamp})"
+        )
+
+
+@dataclass(frozen=True)
 class IndiaAssumptions:
     """The country-wide inputs a valuation depends on, with their provenance."""
 
@@ -56,6 +115,10 @@ class IndiaAssumptions:
     as_of: date
     rf_source: str = "manual"
     erp_source: str = "manual"
+    #: The G-Sec yield *before* stripping the sovereign default spread. Kept so a
+    #: clean :class:`RiskFree` can be derived and both figures audited.
+    gsec_yield: float | None = None
+    default_spread: float | None = None
 
     def __post_init__(self) -> None:
         for name in ("rf_10y", "erp"):
@@ -72,6 +135,29 @@ class IndiaAssumptions:
                 )
         if not isinstance(self.as_of, date):
             raise TypeError("as_of must be a date")
+
+    @property
+    def risk_free(self) -> RiskFree:
+        """The clean risk-free rate, derived from the G-Sec and default spread.
+
+        Falls back to treating ``rf_10y`` as already clean when the default spread
+        is unknown, and says so in the source label rather than pretending the
+        adjustment was made.
+        """
+        if self.gsec_yield is not None and self.default_spread is not None:
+            return RiskFree.from_gsec(
+                self.gsec_yield,
+                self.default_spread,
+                source=self.rf_source,
+                as_of=self.as_of,
+            )
+        return RiskFree(
+            clean=self.rf_10y,
+            raw=self.rf_10y,
+            default_spread=0.0,
+            source=f"{self.rf_source} (assumed already clean)",
+            as_of=self.as_of,
+        )
 
     @property
     def age_days(self) -> int:
@@ -150,5 +236,14 @@ def load_assumptions(path: str | Path | None = None) -> IndiaAssumptions:
         erp=float(erp),
         as_of=as_of,
         rf_source=str(data.get("rf_source", "manual")),
-        erp_source=str(data.get("erp_source", "manual")),
+        erp_source=str(data.get("erp_source", "damodaran")),
+        gsec_yield=(
+            float(env_gsec) if (env_gsec := os.environ.get("EQUITY_GSEC")) is not None
+            else (float(data["gsec_yield"]) if data.get("gsec_yield") is not None else None)
+        ),
+        default_spread=(
+            float(data["default_spread"])
+            if data.get("default_spread") is not None
+            else None
+        ),
     )

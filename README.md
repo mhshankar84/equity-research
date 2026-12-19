@@ -8,6 +8,26 @@ returns little for Indian mid-caps, whereas
 [`concall-intelligence`](https://github.com/mhshankar84/concall-intelligence)
 already parses the exchange's own Ind AS XBRL.
 
+## The sovereign-risk double-count (fixed)
+
+**A G-Sec yield is not a risk-free rate.** It carries India's sovereign default
+risk, and the country risk premium in the ERP already prices that same risk. Using
+the raw yield alongside the full ERP counts it twice.
+
+```
+G-Sec (CCIL)            7.2413%
+India default spread    1.8678%   (Damodaran col D, Moody's Baa3)
+Clean risk-free         5.3735%
+
+Cost of equity   before 11.50%  ->  after 9.63%   (-1.87pp)
+WACC             before 10.37%  ->  after 8.89%   (-1.48pp)
+```
+
+`RiskFree` makes the mistake unrepresentable rather than documented: it carries
+`clean`, `raw` and `default_spread`, and `__post_init__` rejects any object where
+`raw - default_spread != clean`. `india_capm` refuses a bare float unless
+`assume_clean=True`, because 5.37% and 7.24% are indistinguishable by inspection.
+
 ## Status
 
 All five valuation phases are built, plus peer-relative comparison: sourced
@@ -16,7 +36,7 @@ source parsers, and industry betas with multiple medians. Both rates come from
 published sources rather than constants:
 
 ```
-Rf   7.2413%   CCIL, 6.94% GS 2036 (9Y-10Y bucket)
+Rf   5.3735%   CCIL G-Sec 7.2413% less 1.8678% sovereign default spread
 ERP  7.0750%   Damodaran = mature 4.230% + India country risk 2.845%
 ```
 
