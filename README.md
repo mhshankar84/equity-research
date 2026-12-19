@@ -10,8 +10,9 @@ already parses the exchange's own Ind AS XBRL.
 
 ## Status
 
-All five phases are built: sourced assumptions, checked construction, regression
-beta, honest cost-of-debt/tax, and live source parsers. Both rates come from
+All five valuation phases are built, plus peer-relative comparison: sourced
+assumptions, checked construction, regression beta, honest cost-of-debt/tax, live
+source parsers, and industry betas with multiple medians. Both rates come from
 published sources rather than constants:
 
 ```
@@ -125,6 +126,41 @@ print(f"cost of equity {coe:.2%}")
 
 Network tests are excluded by default: `pytest` runs offline, `pytest -m network`
 runs the live ones.
+
+## Peer-relative valuation
+
+`industry_beta` unlevers each peer at its own gearing, takes the median, and
+relevers to the target's capital structure. Hamada matters: LUPIN's raw peer
+median of 0.602 becomes **0.610** once unlevered to 0.512 and relevered at its
+D/E of 0.26.
+
+`compare_multiples` puts the target against peer medians for P/E, EV/EBITDA and
+P/B. Live LUPIN output:
+
+```
+trailing_pe:  19.41x vs median 43.91x (-55.8%, n=4) (outside peer range)
+forward_pe:   23.56x vs median 25.59x ( -7.9%, n=4)
+ev_ebitda:    12.00x vs median 27.17x (-55.8%, n=4) (outside peer range)
+price_to_book: 4.34x vs median  4.73x ( -8.1%, n=4)
+```
+
+LUPIN trades near peers on forward earnings and book but at roughly half their
+trailing and EV multiples. That gap is a finding to investigate, not a data error.
+
+### Two guards worth knowing
+
+**Dispersion is judged on the interquartile range, not the full range.** Real
+pharma betas span 0.285 end to end but only 0.117 between the quartiles —
+one name (DIVISLAB) accounts for the difference. A full-range guard would refuse
+a perfectly usable peer set because of a single outlier.
+
+**A peer set must contain the target.** `TATAMOTORS.NS` returns no Yahoo
+classification at all — a one-key dict on both NSE and BSE — so a naive
+classifier drops it and computes a "peer" median excluding the company being
+valued. `industry_beta` raises rather than doing that.
+
+Negative P/Es are dropped before the median (a loss-maker has no meaningful
+multiple), and the target is excluded from its own benchmark.
 
 ## Adapting FinanceToolkit for India
 
