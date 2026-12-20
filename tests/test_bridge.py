@@ -627,6 +627,75 @@ def test_every_tool_wrapper_routes_its_exceptions_through_the_logger():
         )
 
 
+# -- the bracketed-IPv6 NO_PROXY that broke every XBRL tool -----------------
+
+def test_a_bracketed_ipv6_entry_in_no_proxy_breaks_httpx():
+    """The failure being guarded against, pinned rather than described.
+
+    OpenWork passes ``NO_PROXY=...,[::1]``; httpx splits on the last colon and
+    reads port ``:1]``. It raises at construction, so no request is attempted and
+    the error names a URL that was never fetched.
+    """
+    import httpx
+    import pytest
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("NO_PROXY", "localhost,127.0.0.1,::1,[::1]")
+        mp.delenv("no_proxy", raising=False)
+        with pytest.raises(httpx.InvalidURL, match=r"Invalid port"):
+            httpx.Client(timeout=1)
+
+
+def test_the_bracketed_entry_is_dropped_and_the_rest_kept():
+    """::1 already covers the address, so dropping [::1] loses no exclusion."""
+    import httpx
+    import pytest
+
+    from equity_research import server
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("NO_PROXY", "localhost,127.0.0.1,::1,[::1]")
+        mp.delenv("no_proxy", raising=False)
+        server._sanitise_no_proxy()
+
+        import os
+        assert os.environ["NO_PROXY"] == "localhost,127.0.0.1,::1"
+        assert os.environ["no_proxy"] == "localhost,127.0.0.1,::1"
+        # The real proof: a client can now be built.
+        assert httpx.Client(timeout=1) is not None
+
+
+def test_a_clean_no_proxy_is_left_untouched():
+    """The common case must not be rewritten, and must not warn."""
+    import pytest
+
+    from equity_research import server
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("NO_PROXY", "localhost,127.0.0.1,::1")
+        mp.delenv("no_proxy", raising=False)
+        server._sanitise_no_proxy()
+        import os
+        assert os.environ["NO_PROXY"] == "localhost,127.0.0.1,::1"
+
+
+def test_an_absent_no_proxy_is_not_invented():
+    """Creating the variable would change proxy behaviour that was never set."""
+    import os
+
+    import pytest
+
+    from equity_research import server
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.delenv("NO_PROXY", raising=False)
+        mp.delenv("no_proxy", raising=False)
+        server._sanitise_no_proxy()
+        assert "NO_PROXY" not in os.environ
+        assert "no_proxy" not in os.environ
+
+
+
 def test_unpriced_items_are_reported_rather_than_silent():
     """A zero options value must not read as 'this company has no options'."""
     notes = " ".join(EquityBridge().unpriced_notes())

@@ -92,6 +92,39 @@ def _configure_logging() -> None:
     _logger.propagate = True
 
 
+def _sanitise_no_proxy() -> None:
+    """Drop bracketed IPv6 entries from ``NO_PROXY``, which httpx cannot parse.
+
+    OpenWork launches the server with ``NO_PROXY=localhost,127.0.0.1,::1,[::1]``.
+    ``httpx.Client`` reads that through ``trust_env`` and splits each entry on the
+    last ``:``, so ``[::1]`` becomes host ``[`` and port ``:1]``. The client raises
+    ``httpx.InvalidURL: Invalid port: ':1]'`` **at construction**, before any
+    request, which is why every XBRL-backed tool failed with no network involved.
+
+    The bracketed form is redundant: ``::1`` already appears unbracketed in the
+    same list and covers the same address. Removing it is the narrowest change that
+    makes the variable parseable, and it is a no-op when the variable is absent or
+    already clean.
+    """
+    raw = os.environ.get("NO_PROXY") or os.environ.get("no_proxy")
+    if not raw:
+        return
+    entries = [e.strip() for e in raw.split(",") if e.strip()]
+    kept = [e for e in entries if not (e.startswith("[") and e.endswith("]"))]
+    if len(kept) == len(entries):
+        return
+    cleaned = ",".join(kept)
+    os.environ["NO_PROXY"] = cleaned
+    os.environ["no_proxy"] = cleaned
+    dropped = sorted(set(entries) - set(kept))
+    _logger.warning(
+        "dropped %s from NO_PROXY: httpx reads the bracketed IPv6 form as a port "
+        "and refuses to build a client (Invalid port)",
+        ", ".join(dropped),
+    )
+
+
+
 
 def _refuse(tool: str, exc: Exception, *, expected: bool = False) -> dict[str, Any]:
     """Log a caught exception and build the ``ok: False`` payload.
@@ -658,6 +691,9 @@ def main() -> None:
     args = parser.parse_args()
 
     _configure_logging()
+    # Before any tool runs: httpx.Client reads NO_PROXY at construction, so a
+    # poisoned value here fails every XBRL-backed tool with no network involved.
+    _sanitise_no_proxy()
 
     if args.transport == "stdio":
         if args.port != 8080:

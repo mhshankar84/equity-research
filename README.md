@@ -303,7 +303,26 @@ project skills in `<project>/.opencode/skills/<id>/SKILL.md`.
 Restart OpenWork afterwards. Confirm with `pgrep -fl equity-mcp` rather than
 trusting the UI.
 
-### Reading the log
+### `InvalidURL: Invalid port: ':1]'` — fixed
+
+If every XBRL-backed tool (`cost_of_capital`, `dcf`, `statements_for`) fails with
+this while `peer_comparison` still works, the cause is `NO_PROXY` containing a
+**bracketed IPv6** entry:
+
+```
+NO_PROXY=localhost,127.0.0.1,::1,[::1]
+```
+
+`httpx.Client` reads that via `trust_env` and splits each entry on the last colon,
+so `[::1]` parses as host `[` and port `:1]`. It raises **at client construction**,
+before any request — which is why the error names a URL that was never fetched and
+why `peer_comparison` (curl_cffi via yfinance) was unaffected while everything on
+the XBRL path died.
+
+The server now drops bracketed entries from `NO_PROXY` at startup
+(`_sanitise_no_proxy`) and warns once. The exclusion is not lost: `::1` appears
+unbracketed in the same list and covers the same address.
+
 
 Every tool failure is logged to **stderr** — the only safe channel, because stdout
 carries MCP frames. Expected refusals (no XBRL filed, a bank asked for an FCFF) log
