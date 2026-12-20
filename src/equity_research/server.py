@@ -34,7 +34,13 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 
 from equity_research.assumptions import AssumptionsMissing, load_assumptions
-from equity_research.dcf import DCFError, UnsupportedBusiness, check_business_type
+from equity_research.dcf import (
+    DCFError,
+    UnsupportedBusiness,
+    check_business_type,
+    resolve_wacc,
+)
+from equity_research.formatting import crore
 from equity_research.valuation import ValuationUnavailable
 
 #: Raised when the exchange has no consolidated filing for a symbol - an answer
@@ -260,7 +266,7 @@ def _cost_of_capital(ticker: str, exchange: str, basis: str = "consolidated") ->
 
     from equity_research.beta import fetch_prices, regression_beta
     from equity_research.capital import cost_of_debt, tax_profile
-    from equity_research.india import india_capm, wacc, yahoo_symbol
+    from equity_research.india import india_capm, yahoo_symbol
 
     assumptions = load_assumptions()
     symbol = yahoo_symbol(ticker, exchange=exchange)
@@ -282,17 +288,17 @@ def _cost_of_capital(ticker: str, exchange: str, basis: str = "consolidated") ->
     gearing = (info.get("totalDebt") or 0) / equity_value if equity_value else 0.0
     debt_value = equity_value * gearing if equity_value else 0.0
 
-    capital = (
-        wacc(
-            cost_of_equity=cost_of_equity,
-            cost_of_debt=cod.rate,
-            equity_value=equity_value,
-            debt_value=debt_value,
-            tax_rate=tax.statutory,
-        )
-        if cod is not None and equity_value
-        else None
+    # Same rule as the DCF: a missing cost of debt is either measured, disclosed
+    # as an estimate, or reported as unavailable. It is never silently set to zero
+    # and never replaced by the cost of equity.
+    wacc_resolution = resolve_wacc(
+        cost_of_equity=cost_of_equity,
+        cost_of_debt=None if cod is None else cod.rate,
+        equity_value=equity_value,
+        debt_value=debt_value,
+        tax_rate=tax.statutory,
     )
+    capital = wacc_resolution.rate
 
     return {
         "ok": True,
@@ -304,6 +310,16 @@ def _cost_of_capital(ticker: str, exchange: str, basis: str = "consolidated") ->
         "basis": basis,
         "cost_of_equity": cost_of_equity,
         "wacc": capital,
+        # A null WACC is a finding, not a blank: the tool says which inputs were
+        # missing and whether the rate may be used at all.
+        "wacc_status": wacc_resolution.status,
+        "wacc_note": wacc_resolution.reason,
+        "wacc_usable": wacc_resolution.is_usable,
+        "debt_weight": wacc_resolution.debt_weight,
+        "cost_of_equity_is_not_wacc": (
+            "cost of equity is not a substitute for WACC; a levered business is "
+            "valued at the weighted average cost of capital"
+        ),
         "beta": {
             "value": beta.value,
             "r_squared": beta.r_squared,
@@ -392,6 +408,105 @@ def dcf(
             return _refuse("dcf", exc)
 
 
+def _dcf_without_wacc(
+    *,
+    ticker: str,
+    basis: str,
+    reason: str,
+    cost_of_equity: float,
+    debt_weight: float,
+    periods,
+    assumption,
+    base_fcff: float,
+    growth_rate: float,
+    terminal_growth: float,
+    years: int,
+) -> dict[str, Any]:
+    """What a DCF can honestly say when there is no discount rate.
+
+    It cannot say what the business is worth, because value *is* the discounted
+    cash flow and the discount rate is missing. So this returns no
+    ``value_per_share``, no ``upside`` and no envelope - every field a reader
+    might mistake for a valuation is absent or explicitly ``None``.
+
+    What it does return is the undiscounted projection: the cash-flow path the
+    caller's assumptions imply, with no price attached. That is a legitimate
+    thing to look at - it shows what the business has to do to justify any given
+    value - as long as it is labelled illustrative, which it is, in
+    ``valuation_status``, ``warning`` and ``illustrative_projections``.
+    """
+    from equity_research.dcf import twelve_months
+
+    # Undiscounted projection on the same base and growth rate the DCF would have
+    # used. Deliberately not discounted: a discount rate here is exactly the thing
+    # that is missing, and using one would produce the valuation this function
+    # exists to withhold.
+    projections = [base_fcff * (1 + growth_rate) ** year for year in range(1, years + 1)]
+    cfo = twelve_months(periods, "cfo")
+    capex = twelve_months(periods, "capex")
+
+    return {
+        "ok": False,
+        "valuation_status": "unavailable",
+        "ticker": ticker.upper(),
+        "basis": basis,
+        "reason": (
+            f"WACC could not be established: {reason}. A DCF is the discounted cash "
+            "flow, so without a defensible discount rate there is no valuation - only "
+            "cash-flow projections whose rate of return is unknown."
+        ),
+        # Stated explicitly so no downstream reader has to infer it from absence.
+        "valid_for_investment_decision": False,
+        "value_per_share": None,
+        "value_per_share_envelope": None,
+        "upside": None,
+        "wacc": None,
+        "wacc_status": "unavailable",
+        "cost_of_equity": cost_of_equity,
+        "debt_weight": debt_weight,
+        # Why cost of equity is present but not used as the discount rate: for a
+        # levered company it understates the required return, and substituting it
+        # is the specific error this guard exists to prevent.
+        "cost_of_equity_note": (
+            "cost of equity is reported for context only. It is not a substitute for "
+            "WACC: an FCFF DCF must be discounted at the weighted average cost of "
+            "capital, and using the cost of equity would overstate the value of a "
+            "levered business."
+        ),
+        "illustrative_projections": {
+            "labelled": "ILLUSTRATIVE - not a valuation",
+            "note": (
+                "undiscounted FCFF on the same base and growth rate the DCF would "
+                "have used; no discount rate is applied because none could be "
+                "established"
+            ),
+            "base_fcff_cr": crore(base_fcff),
+            "growth_rate": growth_rate,
+            "terminal_growth": terminal_growth,
+            "years": years,
+            "path_cr": [crore(v) for v in projections],
+            "window_rupees": {
+                "cfo": None if cfo is None else cfo.value,
+                "capex": None if capex is None else capex.value,
+            },
+        },
+        "what_would_make_this_valuable": [
+            "a filed interest expense covering twelve months, so cost of debt is measurable",
+            "a debt schedule showing the rate paid, if the XBRL omits finance cost",
+        ],
+        "assumptions": {
+            "risk_free_clean": assumption.risk_free.clean,
+            "erp": assumption.erp,
+            "as_of": assumption.as_of.isoformat(),
+            "stale": assumption.is_stale,
+        },
+        "warning": (
+            "No valuation is reported. The cash-flow path is illustrative and is not "
+            "a fair value, a target price, or a basis for an investment decision."
+        ),
+    }
+
+
 def _dcf(
     ticker: str,
     growth_rate: float,
@@ -407,18 +522,18 @@ def _dcf(
     from equity_research.beta import fetch_prices, regression_beta
     from equity_research.capital import cost_of_debt, debt_rate_note, tax_profile
     from equity_research.dcf import (
-        MATERIAL_DEBT_WEIGHT,
         base_envelope,
         base_year_check,
         discounted_cash_flow,
         market_cap_agrees,
         normalised_base,
         price_to_sales_agrees,
+        resolve_wacc,
         twelve_months,
         unit_sanity,
     )
     from equity_research.formatting import crore, rupee_crore_agrees
-    from equity_research.india import india_capm, wacc, yahoo_symbol
+    from equity_research.india import india_capm, yahoo_symbol
 
     symbol = yahoo_symbol(ticker, exchange=exchange)
     info = yf.Ticker(symbol).info
@@ -485,25 +600,41 @@ def _dcf(
     # Treating that rounding error as unmeasurable debt would refuse the company
     # for the sake of 0.5% of its cash.
     equity_value = info.get("marketCap") or 0.0
-    debt_weight = debt_value / (equity_value + debt_value) if equity_value + debt_value else 0.0
-    if cod is None and debt_weight > MATERIAL_DEBT_WEIGHT:
-        return {
-            "ok": False,
-            "reason": (
-                f"debt is {debt_weight:.1%} of capital but its interest cost could not "
-                "be measured, so the debt weight in WACC is unknown"
-            ),
-        }
-    debt_rate = cod.rate if cod is not None else 0.0
+    debt_value = info.get("totalDebt") or 0.0
 
     cost_of_equity = india_capm(
         risk_free=assumptions.risk_free, beta=beta.value,
         equity_risk_premium=assumptions.erp,
     )
-    capital = wacc(
-        cost_of_equity=cost_of_equity, cost_of_debt=debt_rate,
-        equity_value=equity_value, debt_value=debt_value, tax_rate=tax.statutory,
+    # The one place the discount rate is decided. A missing cost of debt is never
+    # turned into a silent zero: resolve_wacc either measures it, labels the
+    # result as an estimate, or refuses. Valuing on an assumed rate would make the
+    # output look like a fair value when it is a guess wearing a number.
+    wacc_resolution = resolve_wacc(
+        cost_of_equity=cost_of_equity,
+        cost_of_debt=None if cod is None else cod.rate,
+        equity_value=equity_value,
+        debt_value=debt_value,
+        tax_rate=tax.statutory,
     )
+    if not wacc_resolution.is_usable:
+        # No discount rate, no valuation. The cash-flow projections are still
+        # returned so the work is not wasted, but they are explicitly not a value.
+        return _dcf_without_wacc(
+            ticker=ticker,
+            basis=basis,
+            reason=wacc_resolution.reason or "WACC could not be established",
+            cost_of_equity=cost_of_equity,
+            debt_weight=wacc_resolution.debt_weight,
+            periods=periods,
+            assumption=assumptions,
+            base_fcff=base_fcff,
+            growth_rate=growth_rate,
+            terminal_growth=terminal_growth,
+            years=years,
+        )
+
+    capital = wacc_resolution.rate
 
     result = discounted_cash_flow(
         base_fcff=base_fcff,
@@ -564,6 +695,10 @@ def _dcf(
             else None
         ),
         "wacc": result.wacc,
+        # Whether that rate was measured end to end or carries a disclosed
+        # assumption. A reader must not have to guess which.
+        "wacc_status": wacc_resolution.status,
+        "wacc_note": wacc_resolution.reason,
         "terminal_growth": result.terminal_growth,
         "terminal_share": result.terminal_share,
         # Every rupee amount carries its unit in the key. A bare "base_fcff":

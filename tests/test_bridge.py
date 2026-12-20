@@ -450,6 +450,110 @@ def test_the_identity_stays_quiet_without_inputs():
     assert market_cap_agrees(74_543_661_056, None, 157_265_105) == []
 
 
+# -- WACC must be measured, disclosed, or refused ---------------------------
+#
+# A DCF is the discounted cash flow. Without a defensible discount rate there is
+# no valuation, and the three ways of getting one anyway are all forbidden:
+# assuming a rate, substituting the cost of equity, and letting a missing cost of
+# debt default to zero. These tests pin all three.
+
+def test_a_measured_cost_of_debt_gives_a_calculated_wacc():
+    from equity_research.dcf import resolve_wacc
+
+    r = resolve_wacc(
+        cost_of_equity=0.13, cost_of_debt=0.09, equity_value=900.0,
+        debt_value=100.0, tax_rate=0.25,
+    )
+    assert r.status == "calculated"
+    # we*Ke + wd*Kd*(1-t) = 0.9*0.13 + 0.1*0.09*0.75
+    assert r.rate == pytest.approx(0.9 * 0.13 + 0.1 * 0.09 * 0.75)
+
+
+def test_material_leverage_without_a_measurable_cost_of_debt_is_unavailable():
+    """The rule: no rate, no valuation. Not a guessed rate, not a blank field."""
+    from equity_research.dcf import resolve_wacc
+
+    r = resolve_wacc(
+        cost_of_equity=0.15, cost_of_debt=None, equity_value=700.0,
+        debt_value=300.0, tax_rate=0.25,
+    )
+    assert r.status == "unavailable"
+    assert r.rate is None
+    assert not r.is_usable
+    assert "30.0% of capital" in r.reason
+
+
+def test_a_missing_cost_of_debt_never_defaults_to_zero_silently():
+    """Between rounding and material, zero is assumed *and disclosed*."""
+    from equity_research.dcf import resolve_wacc
+
+    r = resolve_wacc(
+        cost_of_equity=0.14, cost_of_debt=None, equity_value=970.0,
+        debt_value=30.0, tax_rate=0.25,
+    )
+    assert r.status == "estimated", "a 3% debt weight is not rounding"
+    assert r.rate is not None
+    assert "carried at 0%" in r.reason
+    assert "estimate, not a calculated figure" in r.reason
+
+
+def test_rounding_level_debt_needs_no_assumption():
+    """MACPOWER's 0.28% and NALCO's 0.08% are smaller than the rounding error."""
+    from equity_research.dcf import resolve_wacc
+
+    for equity, debt in ((2536.0, 7.1), (69_792.0, 57.9)):
+        r = resolve_wacc(
+            cost_of_equity=0.1383, cost_of_debt=None, equity_value=equity,
+            debt_value=debt, tax_rate=0.2517,
+        )
+        assert r.status == "calculated"
+        assert r.rate is not None
+
+
+def test_cost_of_equity_is_never_substituted_for_wacc():
+    """For a levered company WACC must sit below Ke, because debt is cheaper.
+
+    A substitution would make the two equal, which is the failure this forbids.
+    """
+    from equity_research.dcf import resolve_wacc
+
+    ke = 0.15
+    r = resolve_wacc(
+        cost_of_equity=ke, cost_of_debt=0.06, equity_value=700.0,
+        debt_value=300.0, tax_rate=0.25,
+    )
+    assert r.rate != pytest.approx(ke)
+    assert r.rate < ke
+
+
+def test_no_wacc_means_no_valuation_fields_at_all():
+    """The unavailable payload must not carry anything a reader could quote."""
+    import inspect
+
+    from equity_research import server
+
+    source = inspect.getsource(server._dcf_without_wacc)
+    assert '"valid_for_investment_decision": False' in source
+    assert '"valuation_status": "unavailable"' in source
+    for forbidden in ('"value_per_share":', '"upside":', '"value_per_share_envelope":'):
+        assert forbidden in source, f"{forbidden} must be explicitly None, not absent"
+    # And the projections it does return must be labelled illustrative.
+    assert "ILLUSTRATIVE" in source
+
+
+def test_the_dcf_refuses_rather_than_values_when_wacc_is_unusable():
+    """The call site must branch on usability, not assume a rate exists."""
+    import inspect
+
+    from equity_research import server
+
+    source = inspect.getsource(server._dcf)
+    assert "resolve_wacc(" in source
+    assert "if not wacc_resolution.is_usable:" in source
+    # The old bug in one line: an unmeasurable cost of debt becoming zero.
+    assert "cod.rate if cod is not None else 0.0" not in source
+
+
 # -- the guard must actually be wired in -----------------------------------
 #
 # ``market_cap_agrees`` had passing unit tests and still failed to prevent a

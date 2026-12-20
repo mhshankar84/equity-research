@@ -347,9 +347,19 @@ Five tools:
 |---|---|
 | `get_assumptions` | Clean Rf with its G-Sec derivation, ERP, `as_of`, `age_days`, `stale` |
 | `cost_of_capital` | Ke, WACC, beta with `r_squared`/`weak_fit`, cost of debt, effective vs statutory tax |
-| `dcf` | EV, equity, per-share, `terminal_share`, `upside` vs market, `market_cap_cr`, `dcf_equity_value_cr`, `value_per_share_envelope` across base years, mid-cycle warning |
+| `dcf` | EV, equity, per-share, `terminal_share`, `upside` vs market, `market_cap_cr`, `dcf_equity_value_cr`, `wacc_status`, `value_per_share_envelope` across base years, mid-cycle warning |
 | `peer_comparison` | Multiples vs peer median, per-peer values, `as_of`, `earnings_direction`, `outside_peer_range` flag |
 | `statements_for` | Twelve-month window and shares, from the exchange XBRL |
+
+**A DCF without a defensible WACC is not a valuation.** `dcf` reports
+`wacc_status` as `calculated`, `estimated` or `unavailable`. When the cost of debt
+cannot be measured and debt is more than 5% of capital, there is no discount rate,
+so `ok` is `false` and `value_per_share`, `upside` and the envelope are all `null`
+— the tool returns undiscounted cash-flow projections labelled illustrative
+instead of inventing a number. Between 0.5% and 5% debt the rate is carried at 0%
+and labelled `estimated`; below 0.5% the debt is rounding and needs no assumption.
+Cost of equity is never substituted for WACC: FCFF is discounted at WACC, and
+using Ke would overstate the value of a levered business.
 
 **Consolidated is the default, standalone is available.** `cost_of_capital`, `dcf`
 and `statements_for` each take `basis="consolidated" | "standalone"`. A company

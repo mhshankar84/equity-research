@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from concall_intel.schemas.financials import FinancialPeriod
 
 from equity_research.bridge import EquityBridge
+from equity_research.india import wacc
 
 #: A DCF cannot run without at least this many months of cash-flow history.
 MIN_MONTHS = 12
@@ -43,6 +44,19 @@ MIN_MONTHS = 12
 #: cash is net-cash; refusing it because its interest cost cannot be measured would
 #: block exactly the companies whose capital structure is simplest.
 MATERIAL_DEBT_WEIGHT = 0.05
+
+#: A debt rate is treated as *zero* only when the debt is genuinely this small a
+#: share of capital. Below it the debt contribution to WACC is smaller than the
+#: rounding on the equity side, so assuming free debt costs nothing measurable.
+#: Above it - and up to MATERIAL_DEBT_WEIGHT - the debt is real and its price is
+#: unknown, which is a gap that must be disclosed rather than filled with zero.
+#:
+#: NALCO sits at 0.08% and MACPOWER at 0.28%, both rounding. The distinction the
+#: two thresholds draw is: below ROUNDING, assume zero and say so; between
+#: ROUNDING and MATERIAL, carry zero but label WACC estimated; above MATERIAL,
+#: refuse, because an unmeasured cost of debt on real leverage is not a guess
+#: worth making.
+ROUNDING_DEBT_WEIGHT = 0.005
 
 #: A base year this far from the multi-year average makes the per-share figure a
 #: statement about one year rather than about the business. At half or double the
@@ -127,6 +141,32 @@ def twelve_months(
 
 
 @dataclass(frozen=True)
+class WACCResolution:
+    """WACC, or the reason it has no value. Never a silent assumption.
+
+    ``rate`` is ``None`` only for ``status="unavailable"``. A caller that values a
+    business must branch on ``status``: an ``"estimated"`` rate is usable but must
+    be labelled, and an ``"unavailable"`` one must not be valued on at all.
+    """
+
+    rate: float | None
+    #: ``"calculated"``, ``"estimated"`` or ``"unavailable"``.
+    status: str
+    debt_weight: float
+    #: Why the rate is what it is. Always set for ``"estimated"`` and
+    #: ``"unavailable"``, so the disclosure cannot be omitted by accident.
+    reason: str | None
+
+    @property
+    def is_usable(self) -> bool:
+        return self.rate is not None
+
+    @property
+    def is_calculated(self) -> bool:
+        return self.status == "calculated"
+
+
+@dataclass(frozen=True)
 class DCFResult:
     """Enterprise and equity value, with every assumption that produced them."""
 
@@ -151,6 +191,102 @@ class DCFResult:
             f"-> {per_share}/share; WACC {self.wacc:.2%}, g {self.terminal_growth:.2%}, "
             f"terminal is {self.terminal_share:.0%} of value{note}"
         )
+
+
+def resolve_wacc(
+    *,
+    cost_of_equity: float,
+    cost_of_debt: float | None,
+    equity_value: float,
+    debt_value: float,
+    tax_rate: float,
+) -> WACCResolution:
+    """Build WACC, or explain precisely why it cannot be built.
+
+    This is the one place the decision is made, so no caller can quietly assume a
+    discount rate. It returns one of three states:
+
+    - ``"calculated"`` - every input is measured. The only state that supports a
+      DCF valuation presented as fair value.
+    - ``"estimated"`` - the debt rate is unmeasurable but the debt weight is
+      below :data:`ROUNDING_DEBT_WEIGHT`, so zero is assumed and *disclosed*. The
+      resulting WACC is carried, labelled, because the error it introduces is
+      smaller than the rounding on the equity side.
+    - ``"unavailable"`` - real leverage whose cost is unknown. ``rate`` is
+      ``None``, and a caller must not value on it.
+
+    **Cost of equity is never substituted for WACC.** For a genuinely debt-free
+    company WACC *equals* the cost of equity, but that is a result of the weights,
+    not a substitute for them, and it is reported as such.
+    """
+    total = equity_value + debt_value
+    if total <= 0:
+        return WACCResolution(
+            rate=None,
+            status="unavailable",
+            debt_weight=0.0,
+            reason="equity and debt are both zero, so no capital weights exist",
+        )
+
+    debt_weight = debt_value / total
+    if cost_of_debt is None:
+        if debt_weight > MATERIAL_DEBT_WEIGHT:
+            return WACCResolution(
+                rate=None,
+                status="unavailable",
+                debt_weight=debt_weight,
+                reason=(
+                    f"debt is {debt_weight:.1%} of capital but its interest cost could "
+                    "not be measured, so the debt weight in WACC is unknown"
+                ),
+            )
+        if debt_weight > ROUNDING_DEBT_WEIGHT:
+            return WACCResolution(
+                rate=wacc(
+                    cost_of_equity=cost_of_equity,
+                    cost_of_debt=0.0,
+                    equity_value=equity_value,
+                    debt_value=debt_value,
+                    tax_rate=tax_rate,
+                ),
+                status="estimated",
+                debt_weight=debt_weight,
+                reason=(
+                    f"cost of debt could not be measured and debt is "
+                    f"{debt_weight:.2%} of capital, so it is carried at 0%; WACC is "
+                    "an estimate, not a calculated figure"
+                ),
+            )
+        # Below the rounding threshold: zero is not an assumption worth flagging.
+        return WACCResolution(
+            rate=wacc(
+                cost_of_equity=cost_of_equity,
+                cost_of_debt=0.0,
+                equity_value=equity_value,
+                debt_value=debt_value,
+                tax_rate=tax_rate,
+            ),
+            status="calculated",
+            debt_weight=debt_weight,
+            reason=(
+                f"debt is {debt_weight:.2%} of capital, below the "
+                f"{ROUNDING_DEBT_WEIGHT:.1%} rounding threshold; no measurable cost of "
+                "debt exists and none is needed"
+            ),
+        )
+
+    return WACCResolution(
+        rate=wacc(
+            cost_of_equity=cost_of_equity,
+            cost_of_debt=cost_of_debt,
+            equity_value=equity_value,
+            debt_value=debt_value,
+            tax_rate=tax_rate,
+        ),
+        status="calculated",
+        debt_weight=debt_weight,
+        reason=None,
+    )
 
 
 def check_terminal_growth(terminal_growth: float, risk_free: float) -> None:
