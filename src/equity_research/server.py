@@ -263,7 +263,12 @@ def _dcf(
 
     from equity_research.beta import fetch_prices, regression_beta
     from equity_research.capital import cost_of_debt, tax_profile
-    from equity_research.dcf import discounted_cash_flow, twelve_months
+    from equity_research.dcf import (
+        MATERIAL_DEBT_WEIGHT,
+        discounted_cash_flow,
+        twelve_months,
+        unit_sanity,
+    )
     from equity_research.india import india_capm, wacc, yahoo_symbol
 
     symbol = yahoo_symbol(ticker, exchange=exchange)
@@ -287,21 +292,46 @@ def _dcf(
         }
     base_fcff = cfo.value - capex.value
 
+    # Twelve-month revenue, for the unit guard. Built from the same periods the
+    # cash-flow window came from, so a scaling error in one shows up against the
+    # other rather than cancelling out.
+    revenue_window = twelve_months(periods, "revenue")
+    ttm_revenue = revenue_window.value if revenue_window else None
+
     stock, index = fetch_prices(symbol, frequency="W", years=5)
     beta = regression_beta(stock, index, frequency="W", benchmark="^NSEI")
     cod = cost_of_debt(periods)
     tax = tax_profile(periods)
-    if cod is None:
-        return {"ok": False, "reason": "cost of debt unavailable, so WACC cannot be built"}
+    debt_value = info.get("totalDebt") or 0.0
+
+    # A debt-free company has no cost of debt to measure, and that is not a reason
+    # to refuse the valuation: with no debt weight, WACC is simply the cost of
+    # equity. Refusing here used to block net-cash companies - NALCO among them -
+    # whose capital structure is the easy case, not the hard one.
+    #
+    # The test is the debt *weight*, not whether Yahoo lists a debt figure. NALCO
+    # carries about Rs 58cr of lease liabilities against Rs 12,280cr of cash, so
+    # Yahoo reports a non-zero totalDebt while XBRL reports none and no interest.
+    # Treating that rounding error as unmeasurable debt would refuse the company
+    # for the sake of 0.5% of its cash.
+    equity_value = info.get("marketCap") or 0.0
+    debt_weight = debt_value / (equity_value + debt_value) if equity_value + debt_value else 0.0
+    if cod is None and debt_weight > MATERIAL_DEBT_WEIGHT:
+        return {
+            "ok": False,
+            "reason": (
+                f"debt is {debt_weight:.1%} of capital but its interest cost could not "
+                "be measured, so the debt weight in WACC is unknown"
+            ),
+        }
+    debt_rate = cod.rate if cod is not None else 0.0
 
     cost_of_equity = india_capm(
         risk_free=assumptions.risk_free, beta=beta.value,
         equity_risk_premium=assumptions.erp,
     )
-    equity_value = info.get("marketCap")
-    debt_value = info.get("totalDebt") or 0.0
     capital = wacc(
-        cost_of_equity=cost_of_equity, cost_of_debt=cod.rate,
+        cost_of_equity=cost_of_equity, cost_of_debt=debt_rate,
         equity_value=equity_value, debt_value=debt_value, tax_rate=tax.statutory,
     )
 
@@ -335,6 +365,9 @@ def _dcf(
         "base_fcff": result.base_fcff,
         "window": {"cfo": cfo.value, "capex": capex.value, "months": cfo.months},
         "warning": result.warning,
+        "unit_checks": unit_sanity(
+            ttm_revenue, cfo.value, shares=info.get("sharesOutstanding")
+        ),
         "assumptions": {
             "risk_free_clean": assumptions.risk_free.clean,
             "erp": assumptions.erp,

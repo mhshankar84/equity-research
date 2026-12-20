@@ -41,6 +41,7 @@ from equity_research.dcf import (
     check_terminal_growth,
     discounted_cash_flow,
     twelve_months,
+    unit_sanity,
 )
 from equity_research.exposure import DOMESTIC, RevenueExposure
 from equity_research.global_beta import (
@@ -161,6 +162,7 @@ __all__ = [
     "tax_profile",
     "toolkit_kwargs",
     "twelve_months",
+    "unit_sanity",
     "unlever_beta",
     "unlevered_from_peer",
     "wacc",

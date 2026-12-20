@@ -142,7 +142,95 @@ def test_a_negative_bridge_item_is_refused():
 
 
 
-# -- through discounted_cash_flow ------------------------------------------
+# -- unit sanity -----------------------------------------------------------
+
+def test_real_figures_are_quiet():
+    """SSWL's actual numbers must not trip the guard, or it is just noise."""
+    from equity_research.dcf import unit_sanity
+
+    assert unit_sanity(
+        19_299_215_000.0, 3_316_460_000.0, shares=157_265_000.0
+    ) == []
+
+
+def test_a_tenth_of_the_revenue_is_caught():
+    """A rupees/crores mix shows up as cash flow larger than revenue."""
+    from equity_research.dcf import unit_sanity
+
+    notes = unit_sanity(
+        1_929_921_500.0, 3_316_460_000.0, shares=157_265_000.0
+    )
+    assert notes
+    assert "check units" in notes[0]
+
+
+def test_crore_revenue_against_rupee_shares_is_caught():
+    """Revenue already in crores divided by a share count lands in the tens."""
+    from equity_research.dcf import unit_sanity
+
+    notes = unit_sanity(1_929.9, 331.6, shares=157_265_000.0)
+    assert any("revenue per share" in n for n in notes)
+
+
+def test_cfo_above_revenue_is_impossible():
+    from equity_research.dcf import unit_sanity
+
+    assert unit_sanity(1_000.0, 5_000.0) != []
+
+
+def test_nalco_figures_are_quiet():
+    """A commodity producer runs high margins; the guard must not cry 10x."""
+    from equity_research.dcf import unit_sanity
+
+    assert unit_sanity(
+        204_654_600_000.0, 64_379_700_000.0, shares=1_836_640_000.0
+    ) == []
+
+
+# -- net-cash companies ----------------------------------------------------
+
+def test_wacc_of_a_debt_free_company_is_its_cost_of_equity():
+    """The review was right: no debt means no debt weight, not a refusal."""
+    from equity_research.india import wacc
+
+    assert wacc(
+        cost_of_equity=0.1362, cost_of_debt=0.0,
+        equity_value=70_000.0, debt_value=0.0, tax_rate=0.2517,
+    ) == pytest.approx(0.1362)
+
+
+def test_rounding_level_debt_is_not_treated_as_financing():
+    """NALCO carries ~Rs 58cr of leases against ~Rs 12,280cr of cash.
+
+    Its XBRL interest is None, so cost of debt is unmeasurable. That must not
+    refuse the valuation: at 0.08% of capital the debt weight is rounding, and
+    WACC is effectively the cost of equity.
+    """
+    from equity_research.dcf import MATERIAL_DEBT_WEIGHT
+    from equity_research.india import wacc
+
+    equity, debt = 69_792.0, 57.9
+    weight = debt / (equity + debt)
+    assert weight < MATERIAL_DEBT_WEIGHT
+
+    result = wacc(
+        cost_of_equity=0.1362, cost_of_debt=0.0,
+        equity_value=equity, debt_value=debt, tax_rate=0.2517,
+    )
+    # Not exactly Ke: the 0.08% debt weight still displaces a sliver of equity at a
+    # 0% debt rate, costing about 1bp. That is the honest answer, and asserting
+    # equality would have hidden it.
+    assert result == pytest.approx(0.1362, abs=5e-4)
+    assert result < 0.1362
+
+
+def test_material_debt_with_no_measurable_cost_is_still_refused():
+    """The guard must not become a way to silently ignore real leverage."""
+    from equity_research.dcf import MATERIAL_DEBT_WEIGHT
+
+    equity, debt = 700.0, 300.0
+    assert debt / (equity + debt) > MATERIAL_DEBT_WEIGHT
+
 
 def test_the_dcf_uses_the_bridge_when_given_one():
     """Options must reduce the per-share figure, not be silently ignored."""

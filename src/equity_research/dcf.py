@@ -38,6 +38,12 @@ from equity_research.bridge import EquityBridge
 #: A DCF cannot run without at least this many months of cash-flow history.
 MIN_MONTHS = 12
 
+#: Below this share of capital, debt is rounding rather than financing. A company
+#: carrying a few crore of lease liabilities against tens of thousands of crore of
+#: cash is net-cash; refusing it because its interest cost cannot be measured would
+#: block exactly the companies whose capital structure is simplest.
+MATERIAL_DEBT_WEIGHT = 0.05
+
 #: Terminal growth must not exceed the clean risk-free rate; see the module docstring.
 MAX_TERMINAL_YEARS = 10
 
@@ -306,4 +312,66 @@ def check_business_type(sector: str | None, industry: str | None) -> str | None:
     if any(name in haystack for name in CYCLICAL_INDUSTRIES):
         return CyclicalWarning().message
     return None
+
+
+# -- unit sanity ------------------------------------------------------------
+
+#: Cash flow as a share of revenue. Outside this band the figures are suspect.
+MIN_CFO_TO_REVENUE = 0.0
+MAX_CFO_TO_REVENUE = 0.8
+
+#: Revenue as a multiple of shares - a crude "is this per-share or in crores?" guard.
+MIN_REVENUE_PER_SHARE = 1.0
+MAX_REVENUE_PER_SHARE = 50_000.0
+
+
+def unit_sanity(
+    revenue: float | None,
+    cfo: float | None,
+    *,
+    shares: float | None = None,
+) -> list[str]:
+    """Obvious unit or scaling errors in a period's figures, as human-readable notes.
+
+    A ten-fold error is the classic failure when mixing rupees with crores, and it
+    survives every downstream check that only looks at ratios: a DCF fed ten times
+    the cash flow produces ten times the value, which then looks plausible against
+    a share price that was scaled the same way. That is why the guards here are on
+    absolute magnitudes as well as ratios.
+
+    ``revenue_per_share`` is the useful tell, because it is independent of the
+    cash-flow statement: a rupee revenue divided by a share count lands in the
+    thousands for a real company, so a value in the tens means the revenue is
+    probably already in crores.
+
+    Returns an empty list when nothing looks wrong. It does not raise, because an
+    implausible figure is a caveat on a valuation rather than a reason to refuse
+    one - and a genuine net-cash commodity producer can put CFO comfortably above
+    the ratio band's usual range.
+    """
+    notes: list[str] = []
+
+    if revenue is None or revenue <= 0:
+        notes.append(f"revenue is {revenue!r}: cannot check scale")
+        return notes
+
+    if cfo is not None:
+        ratio = cfo / revenue
+        if not (MIN_CFO_TO_REVENUE <= ratio <= MAX_CFO_TO_REVENUE):
+            notes.append(
+                f"CFO is {ratio:.2f}x revenue, outside "
+                f"{MIN_CFO_TO_REVENUE:.1f}-{MAX_CFO_TO_REVENUE:.1f}: check units"
+            )
+
+    if shares:
+        per_share = revenue / shares
+        if not (MIN_REVENUE_PER_SHARE <= per_share <= MAX_REVENUE_PER_SHARE):
+            notes.append(
+                f"revenue per share is {per_share:,.1f}, outside "
+                f"{MIN_REVENUE_PER_SHARE:,.0f}-{MAX_REVENUE_PER_SHARE:,.0f}: "
+                "revenue and shares are probably in different units"
+            )
+
+    return notes
+
 
