@@ -347,13 +347,29 @@ Five tools:
 |---|---|
 | `get_assumptions` | Clean Rf with its G-Sec derivation, ERP, `as_of`, `age_days`, `stale` |
 | `cost_of_capital` | Ke, WACC, beta with `r_squared`/`weak_fit`, cost of debt, effective vs statutory tax |
-| `dcf` | EV, equity, per-share, `terminal_share`, `upside` vs market, mid-cycle warning |
-| `peer_comparison` | Multiples vs peer median, `outside_peer_range` flag |
+| `dcf` | EV, equity, per-share, `terminal_share`, `upside` vs market, `value_per_share_envelope` across base years, mid-cycle warning |
+| `peer_comparison` | Multiples vs peer median, per-peer values, `as_of`, `earnings_direction`, `outside_peer_range` flag |
 | `statements_for` | Twelve-month window and shares, from the exchange XBRL |
 
+**A volatile base year becomes an envelope, not a target price.** `dcf` grows one
+FCFF for ten years and capitalises it forever, so the choice of base year decides
+most of the answer. When the filed full years disagree by more than half their
+average, the payload carries `value_per_share_envelope` — the value from the
+trough, average and peak year on the same discount rate — and the `warning` says
+`value_per_share` is one point inside it. SSWL spans ₹66–₹212/share this way.
+A skill reading the payload quotes the range; it cannot mistake one trough-year
+number for a verdict.
+
+**A trailing discount is reconciled against forward earnings.** `peer_comparison`
+returns `earnings_direction` when the target's forward P/E sits above its trailing,
+i.e. consensus expects earnings to fall. LUPIN reads as 57% below its peer median on
+trailing P/E (19.41x vs 45.40x) but only 8% below on forward (23.56x vs 25.60x): the
+discount is the market pricing an exclusivity cliff, not free money. The payload
+says so rather than leaving a bare multiple to be misread.
+
 **Every payload carries its provenance** — the rate with the yield it came from, the
-assumptions with their age. An agent quoting a number cannot help but see how old it
-is.
+assumptions with their age, multiples with their quote date. An agent quoting a
+number cannot help but see how old it is.
 
 **Refusals are data, not errors.** A bank, a negative cash-flow base, an unknown
 ticker: all return `ok: false` with a reason, because a raised exception over a

@@ -331,6 +331,7 @@ def dcf(
     terminal_growth: float,
     years: int = 10,
     exchange: str = "NSE",
+    base: str = "latest",
 ) -> dict[str, Any]:
     """Discounted cash flow on free cash flow to the firm.
 
@@ -342,16 +343,26 @@ def dcf(
     Terminal growth is capped at the clean risk-free rate. A perpetuity growing
     faster than the rate it is discounted at outgrows the economy it sells into.
 
+    **A volatile base year does not support a single target price.** When the filed
+    full years disagree by more than half their average, the payload carries
+    ``value_per_share_envelope`` - the per-share value from the trough, average and
+    peak year - and ``base_year_note`` explains why. Quote the envelope, never one
+    number from it. SSWL spans Rs 123-269/share on the same discount rate purely
+    from the choice of base year.
+
     Args:
         ticker: NSE symbol, e.g. ``LUPIN``
         growth_rate: annual FCFF growth over the explicit forecast, as a decimal
         terminal_growth: perpetual growth after the forecast, as a decimal
         years: explicit forecast length, 1-40
         exchange: ``NSE`` only
+        base: ``latest`` (grow the most recent filed full year; the default and
+            unchanged behaviour) or ``average`` (grow the mean of the filed full
+            years, the standard mid-cycle normalisation)
     """
     with _quiet():
         try:
-            return _dcf(ticker, growth_rate, terminal_growth, years, exchange)
+            return _dcf(ticker, growth_rate, terminal_growth, years, exchange, base)
         except (AssumptionsMissing, DCFError, UnsupportedBusiness,
                 ValuationUnavailable, FinancialsUnavailable) as exc:
             return _refuse("dcf", exc, expected=True)
@@ -360,7 +371,12 @@ def dcf(
 
 
 def _dcf(
-    ticker: str, growth_rate: float, terminal_growth: float, years: int, exchange: str
+    ticker: str,
+    growth_rate: float,
+    terminal_growth: float,
+    years: int,
+    exchange: str,
+    base: str = "latest",
 ) -> dict[str, Any]:
     import yfinance as yf
     from concall_intel.ingestion.financials import fetch_xbrl_periods
@@ -369,9 +385,11 @@ def _dcf(
     from equity_research.capital import cost_of_debt, debt_rate_note, tax_profile
     from equity_research.dcf import (
         MATERIAL_DEBT_WEIGHT,
+        base_envelope,
         base_year_check,
         discounted_cash_flow,
         market_cap_agrees,
+        normalised_base,
         twelve_months,
         unit_sanity,
     )
@@ -397,7 +415,7 @@ def _dcf(
                 "semi-annually, so at least a full year or two half-years are needed"
             ),
         }
-    base_fcff = cfo.value - capex.value
+    window_fcff = cfo.value - capex.value
 
     # Every annual FCFF in the filed history, for the base-year guard. A company
     # whose free cash flow halved and then doubled gives a very different answer
@@ -408,6 +426,15 @@ def _dcf(
         for p in sorted(periods, key=lambda x: x.period_end)
         if p.cfo is not None and p.capex is not None and p.months_for("cfo") == 12
     ]
+
+    # Which base the model grows. ``latest`` is the historical behaviour and stays
+    # the default so no existing caller's answer moves; ``average`` is the mid-cycle
+    # normalisation. When no filed full year exists the window is the only base, and
+    # the note says so rather than presenting it as a filed figure.
+    if fcff_history:
+        base_fcff, base_source = normalised_base(fcff_history, method=base)
+    else:
+        base_fcff, base_source = window_fcff, "twelve-month window (no filed full year)"
 
     # Twelve-month revenue, for the unit guard. Built from the same periods the
     # cash-flow window came from, so a scaling error in one shows up against the
@@ -466,6 +493,21 @@ def _dcf(
         cyclical=check_business_type(info.get("sector"), info.get("industry")) is not None,
     )
 
+    # The envelope needs the levels computed once, so compute them here rather than
+    # inside the dict literal and again for the guard.
+    levels = base_envelope(fcff_history)
+    base_year_note = base_year_check(base_fcff, fcff_history)
+    # When the base is unrepresentative the single value_per_share is not a target
+    # price, only the centre of an envelope. Saying so on the warning means a reader
+    # who quotes the headline number cannot miss that it depends on one year.
+    warning = result.warning
+    if base_year_note:
+        caveat = (
+            "the base year is unrepresentative, so value_per_share is one point "
+            "inside value_per_share_envelope, not a target price"
+        )
+        warning = f"{warning}; {caveat}" if warning else caveat
+
     price = info.get("currentPrice")
     return {
         "ok": True,
@@ -508,7 +550,7 @@ def _dcf(
             f"fcff_history admits filed full-year periods only, and the model "
             f"grows base_fcff_cr {crore(result.base_fcff)}"
         ),
-        "warning": result.warning,
+        "warning": warning,
         "unit_checks": unit_sanity(
             ttm_revenue, cfo.value, shares=info.get("sharesOutstanding")
         )
@@ -530,7 +572,28 @@ def _dcf(
                 },
             }
         ),
-        "base_year_note": base_year_check(base_fcff, fcff_history),
+        "base_year_note": base_year_note,
+        "base_fcff_source": base_source,
+        # The scenarios. A single point estimate from a volatile history presents one
+        # of three possible answers as if it were *the* answer, and the output looks
+        # equally certain whichever year was picked. These re-run the same model on
+        # the trough, average and peak filed year so a report can quote a width.
+        # ``None`` when the history offers nothing to span.
+        "base_fcff_levels_cr": (
+            None if levels is None else {k: crore(v) for k, v in levels.items()}
+        ),
+        "value_per_share_envelope": _value_envelope(
+            levels,
+            wacc=capital,
+            terminal_growth=terminal_growth,
+            risk_free=assumptions.risk_free.clean,
+            years=years,
+            growth_rate=growth_rate,
+            net_debt=debt_value - (info.get("totalCash") or 0.0),
+            shares=info.get("sharesOutstanding"),
+            cyclical=check_business_type(info.get("sector"), info.get("industry"))
+            is not None,
+        ),
         "fcff_history_rupees": fcff_history,
         "fcff_history_cr": [crore(v) for v in fcff_history],
         "base_fcff_cr": crore(base_fcff),
@@ -542,6 +605,53 @@ def _dcf(
             "stale": assumptions.is_stale,
         },
     }
+
+
+def _value_envelope(
+    levels: dict[str, float] | None,
+    *,
+    wacc: float,
+    terminal_growth: float,
+    risk_free: float,
+    years: int,
+    growth_rate: float,
+    net_debt: float,
+    shares: float | None,
+    cyclical: bool,
+) -> dict[str, float] | None:
+    """Per-share value from the trough, average and peak filed year.
+
+    Same discount rate, same growth, same bridge - the only thing that changes is the
+    base year. That isolates the base-year choice as a source of disagreement, which
+    is the honest way to show a reader why one number cannot be quoted.
+
+    ``None`` when there is no history to span or no share count to divide by, and a
+    single ``DCFError`` base (a non-positive year) is skipped rather than aborting
+    the whole payload - the trough may be negative while the average is not.
+    """
+    if levels is None or not shares:
+        return None
+    from equity_research.dcf import discounted_cash_flow
+
+    out: dict[str, float] = {}
+    for label, base in levels.items():
+        try:
+            r = discounted_cash_flow(
+                base_fcff=base,
+                wacc=wacc,
+                terminal_growth=terminal_growth,
+                risk_free=risk_free,
+                years=years,
+                growth_rate=growth_rate,
+                net_debt=net_debt,
+                shares=shares,
+                cyclical=cyclical,
+            )
+        except DCFError:
+            continue
+        if r.value_per_share is not None:
+            out[label] = r.value_per_share
+    return out or None
 
 
 
@@ -567,10 +677,16 @@ def peer_comparison(ticker: str, peers: list[str], exchange: str = "NSE") -> dic
 
 
 def _peer_comparison(ticker: str, peers: list[str], exchange: str) -> dict[str, Any]:
+    import datetime as _dt
+
     import yfinance as yf
 
     from equity_research.india import yahoo_symbol
-    from equity_research.peers import PeerSetError, compare_multiples
+    from equity_research.peers import (
+        PeerSetError,
+        compare_multiples,
+        earnings_direction,
+    )
 
     target = yahoo_symbol(ticker, exchange=exchange)
     symbols = {p: yahoo_symbol(p, exchange=exchange) for p in peers}
@@ -583,10 +699,20 @@ def _peer_comparison(ticker: str, peers: list[str], exchange: str) -> dict[str, 
     except PeerSetError as exc:
         return {"ok": False, "reason": str(exc)}
 
+    # Reverse map so a per-peer table names the ticker the caller passed, not the
+    # Yahoo symbol, which carries an exchange suffix the caller never typed.
+    symbol_to_ticker = {sym: name for name, sym in symbols.items()}
+    direction = earnings_direction(target, fundamentals)
+
     return {
         "ok": True,
         "ticker": ticker.upper(),
         "peer_count": len(fundamentals) - 1,
+        # Multiples are live-quoted and drift daily. Without a date a reader cannot
+        # tell a genuine discount from a week-old snapshot, and cannot reconcile a
+        # broker's dated table against this one. The review asked for exactly this.
+        "as_of": _dt.date.today().isoformat(),
+        "source": "Yahoo Finance .NS info, live quote",
         "multiples": {
             name: {
                 "target": comp.target,
@@ -595,12 +721,23 @@ def _peer_comparison(ticker: str, peers: list[str], exchange: str) -> dict[str, 
                 "peer_range": [comp.peer_min, comp.peer_max],
                 "outside_peer_range": comp.is_outlier,
                 "description": comp.describe(),
+                # Every peer that fed the median, named. A range with no names
+                # cannot be checked, and hides which single name moves the centre.
+                "peers": {
+                    symbol_to_ticker.get(sym, sym): value
+                    for sym, value in comp.peer_values
+                },
             }
             for name, comp in comparisons.items()
         },
+        # When the target's earnings are expected to fall, its trailing multiple is
+        # not comparable with growing peers and the "discount" is mostly the market
+        # pricing that decline. Stated here rather than left for the reader to spot.
+        "earnings_direction": direction,
         "note": (
             "A premium or discount is a prompt to investigate, not a verdict. "
             "Multiples ignore growth, capital intensity and accounting differences."
+            + ("" if direction is None else " " + direction)
         ),
     }
 

@@ -203,6 +203,10 @@ class MultipleComparison:
     peer_count: int
     peer_min: float
     peer_max: float
+    #: Each peer's value alongside its ticker, in ascending order. An aggregate
+    #: median with no company names asks the reader to trust a number they cannot
+    #: reconstruct, and hides which one peer moves the median.
+    peer_values: tuple[tuple[str, float], ...] = ()
 
     @property
     def premium_to_peers(self) -> float:
@@ -260,22 +264,67 @@ def compare_multiples(
             continue
 
         peer_values = sorted(
-            value
-            for ticker, info in fundamentals.items()
-            if ticker != target
-            and (value := info.get(key)) is not None
-            and value > 0
+            (
+                (ticker, value)
+                for ticker, info in fundamentals.items()
+                if ticker != target
+                and (value := info.get(key)) is not None
+                and value > 0
+            ),
+            key=lambda pair: pair[1],
         )
         if len(peer_values) < MIN_PEERS:
             continue
 
+        values = [value for _, value in peer_values]
         comparisons[name] = MultipleComparison(
             name=name,
             target=float(target_value),
-            peer_median=median(peer_values),
-            peer_count=len(peer_values),
-            peer_min=peer_values[0],
-            peer_max=peer_values[-1],
+            peer_median=median(values),
+            peer_count=len(values),
+            peer_min=values[0],
+            peer_max=values[-1],
+            peer_values=tuple(peer_values),
         )
     return comparisons
+
+
+def earnings_direction(
+    target: str, fundamentals: dict[str, dict[str, float | None]]
+) -> str | None:
+    """Say when the target's earnings are expected to fall, invalidating a trailing P/E.
+
+    A trailing discount is only a discount if both sides are priced on comparable
+    earnings. When a company's forward P/E is **above** its trailing P/E, consensus
+    expects earnings to fall, so its trailing multiple is measured against a year
+    that will not repeat - and comparing it to peers whose earnings are growing
+    overstates how cheap it is.
+
+    LUPIN is the live example: trailing 19.41x, forward 23.56x. Against a pharma
+    peer median trailing of 45.40x that reads as a 57% discount, but its forward
+    multiple (23.56x) sits near the peer forward median (25.60x). Most of the
+    "discount" is the market pricing the Tolvaptan/Mirabegron exclusivity cliff, not
+    free money - which is exactly the reconciliation a report must make and a bare
+    multiple cannot.
+
+    Returns ``None`` when both multiples are absent, or when the direction does not
+    invert (flat or rising earnings), so nothing is said where nothing is wrong.
+    """
+    info = fundamentals.get(target)
+    if info is None:
+        return None
+    trailing = info.get("trailingPE")
+    forward = info.get("forwardPE")
+    if trailing is None or forward is None or trailing <= 0 or forward <= 0:
+        return None
+    if forward <= trailing:
+        return None
+    fall = forward / trailing - 1
+    return (
+        f"earnings are expected to fall: forward P/E {forward:.2f}x is above "
+        f"trailing {trailing:.2f}x ({fall:.0%} higher), so the trailing multiple is "
+        "measured on earnings consensus expects to shrink. A trailing discount to "
+        "peers is not like-for-like here; read the forward multiple instead."
+    )
+
 

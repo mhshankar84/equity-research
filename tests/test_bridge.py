@@ -264,6 +264,95 @@ def test_too_short_a_history_says_nothing():
     assert base_year_check(1_388.0, []) is None
 
 
+# -- choosing the base year ------------------------------------------------
+#
+# A DCF grows one number for ten years and capitalises it forever, so the choice of
+# base year decides most of the answer. These tests fix the arithmetic of that choice
+# rather than trusting that "average" means average.
+
+def test_latest_base_is_the_last_filed_year_unchanged():
+    """The default must not move any existing caller's answer."""
+    from equity_research.dcf import normalised_base
+
+    value, note = normalised_base([3_042_913_000.0, 1_388_394_000.0], method="latest")
+    assert value == 1_388_394_000.0
+    assert "latest" in note
+
+
+def test_average_base_is_the_mean_of_the_filed_years():
+    from equity_research.dcf import normalised_base
+
+    value, note = normalised_base([3_042_913_000.0, 1_388_394_000.0], method="average")
+    assert value == pytest.approx(2_215_653_500.0)
+    assert "2 filed full years" in note
+
+
+def test_average_defaults_to_the_trough_free_choice():
+    """Calling normalised_base with no method must normalise, not pick the last year."""
+    from equity_research.dcf import normalised_base
+
+    value, _ = normalised_base([3_042_913_000.0, 1_388_394_000.0])
+    assert value > 1_388_394_000.0
+
+
+def test_a_negative_average_is_refused_rather_than_averaged_into_a_small_positive():
+    from equity_research.dcf import DCFError, normalised_base
+
+    with pytest.raises(DCFError, match="not\\s+positive"):
+        normalised_base([-5_000_000.0, -2_000_000.0], method="average")
+
+
+def test_an_empty_history_cannot_supply_a_base():
+    from equity_research.dcf import DCFError, normalised_base
+
+    with pytest.raises(DCFError, match="no full-year FCFF"):
+        normalised_base([], method="average")
+
+
+def test_an_unknown_base_method_is_refused():
+    from equity_research.dcf import DCFError, normalised_base
+
+    with pytest.raises(DCFError, match="not one of"):
+        normalised_base([1.0], method="median")
+
+
+def test_the_envelope_spans_trough_average_and_peak():
+    from equity_research.dcf import base_envelope
+
+    env = base_envelope([3_042_913_000.0, 1_388_394_000.0])
+    assert env is not None
+    assert env["trough"] == 1_388_394_000.0
+    assert env["peak"] == 3_042_913_000.0
+    assert env["average"] == pytest.approx(2_215_653_500.0)
+
+
+def test_the_envelope_is_absent_where_a_multiple_of_the_mean_is_meaningless():
+    from equity_research.dcf import base_envelope
+
+    assert base_envelope([]) is None
+    assert base_envelope([-5_000_000.0, -2_000_000.0]) is None
+
+
+def test_the_base_year_choice_swings_the_per_share_value_more_than_it_should():
+    """The defect this guards: one number cannot be quoted from a volatile history.
+
+    SSWL's filed years are 304cr and 139cr. Holding the discount rate and growth
+    fixed and changing only the base moves the per-share value by more than half,
+    which is why the payload reports an envelope rather than a point.
+    """
+    from equity_research.dcf import discounted_cash_flow
+
+    common = {
+        "wacc": 0.1273, "terminal_growth": 0.0425, "risk_free": 0.0537,
+        "years": 10, "growth_rate": 0.06, "net_debt": 0.0,
+        "shares": 157_265_105,
+    }
+    trough = discounted_cash_flow(base_fcff=1_388_394_000.0, **common).value_per_share
+    peak = discounted_cash_flow(base_fcff=3_042_913_000.0, **common).value_per_share
+    assert trough is not None and peak is not None
+    assert peak / trough > 2.0, "the swing is the point: 2.2x here"
+
+
 # -- cost of debt ----------------------------------------------------------
 
 def _fake_cost(rate: float, interest: float, avg_debt: float):
@@ -556,6 +645,80 @@ def test_the_window_fcff_is_checked_against_its_crore_rendering():
 
     source = inspect.getsource(server._dcf)
     assert '"window_fcff": (cfo.value - capex.value' in source
+
+
+# -- the base-year envelope is in the payload, not only in a note ----------
+#
+# A note saying "the base year is unrepresentative" tells a reader the number is
+# fragile without telling them how fragile. The envelope re-runs the same model on
+# the trough, average and peak year so the width is visible, and the warning says a
+# single value is a point inside it rather than a target price.
+
+def test_the_envelope_reproduces_the_point_estimate_at_the_matching_base():
+    """The 'latest' leg must equal the headline value when both use the same base."""
+    from equity_research import server
+    from equity_research.dcf import discounted_cash_flow
+
+    levels = {"trough": 1_388_394_000.0, "average": 2_215_653_500.0,
+              "peak": 3_042_913_000.0}
+    common = {
+        "wacc": 0.1273, "terminal_growth": 0.0425, "risk_free": 0.0537,
+        "years": 10, "growth_rate": 0.06, "net_debt": 0.0,
+        "shares": 157_265_105, "cyclical": False,
+    }
+    envelope = server._value_envelope(levels, **common)
+    assert envelope is not None
+    expected = discounted_cash_flow(base_fcff=levels["trough"], **common)
+    assert envelope["trough"] == pytest.approx(expected.value_per_share)
+
+
+def test_the_envelope_is_absent_without_a_share_count():
+    """No denominator means no per-share figure, not a division by a guess."""
+    from equity_research import server
+
+    levels = {"trough": 1.0, "average": 2.0, "peak": 3.0}
+    assert server._value_envelope(
+        levels, wacc=0.12, terminal_growth=0.04, risk_free=0.053,
+        years=10, growth_rate=0.05, net_debt=0.0, shares=None, cyclical=False,
+    ) is None
+
+
+def test_a_non_positive_leg_is_skipped_rather_than_aborting_the_envelope():
+    """A negative trough cannot be valued, but the average and peak still can."""
+    from equity_research import server
+
+    levels = {"trough": -1.0, "average": 2.0, "peak": 3.0}
+    envelope = server._value_envelope(
+        levels, wacc=0.12, terminal_growth=0.04, risk_free=0.053,
+        years=10, growth_rate=0.05, net_debt=0.0, shares=1_000.0, cyclical=False,
+    )
+    assert envelope is not None
+    assert "trough" not in envelope
+    assert "average" in envelope and "peak" in envelope
+
+
+def test_the_payload_reports_an_envelope_and_names_its_base_source():
+    """Contract: the two fields a skill keys on must both be present."""
+    import inspect
+
+    from equity_research import server
+
+    source = inspect.getsource(server._dcf)
+    assert '"value_per_share_envelope"' in source
+    assert '"base_fcff_levels_cr"' in source
+    assert '"base_fcff_source"' in source
+
+
+def test_an_unrepresentative_base_downgrades_the_point_estimate_in_the_warning():
+    """The caveat must reach the field a reader actually quotes."""
+    import inspect
+
+    from equity_research import server
+
+    source = inspect.getsource(server._dcf)
+    assert "not a target price" in source
+    assert "value_per_share_envelope" in source.split("not a target price")[0]
+
 
 
 # -- a caught exception leaves a traceback in the log ----------------------

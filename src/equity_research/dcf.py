@@ -494,3 +494,76 @@ def base_year_check(base_fcff: float, history: list[float]) -> str | None:
     return None
 
 
+#: How a DCF base year is chosen from the filed history.
+#:
+#: ``latest`` is what a naive model does: grow the most recent twelve months. It is
+#: the right choice for a stable business and a trap for a cyclical one, since the
+#: most recent year may be a peak or a trough. ``average`` projects the mean of the
+#: filed full years, which is the standard normalisation and the only base that does
+#: not depend on which year happens to be last in the feed.
+BASE_LATEST = "latest"
+BASE_AVERAGE = "average"
+BASE_METHODS = (BASE_LATEST, BASE_AVERAGE)
+
+
+def normalised_base(
+    history: list[float], *, method: str = BASE_AVERAGE
+) -> tuple[float, str]:
+    """A base FCFF from the filed full years, with a note naming how it was chosen.
+
+    ``method="average"`` returns the mean of the usable years and refuses when that
+    mean is non-positive, because averaging a loss-making and a profitable year into
+    a small positive number would be a fabricated base rather than a normalised one.
+    ``method="latest"`` returns the most recent usable year unchanged, which keeps
+    every existing caller's answer identical.
+
+    The note is returned alongside the value so a payload can state *which* base it
+    grew without the caller having to reconstruct the choice from the number.
+    """
+    if method not in BASE_METHODS:
+        raise DCFError(
+            f"base method {method!r} is not one of {BASE_METHODS}"
+        )
+    usable = [float(v) for v in history if v is not None]
+    if not usable:
+        raise DCFError(
+            "the filed history carries no full-year FCFF, so no base year can be "
+            "chosen; a half-year window is not a substitute for a filed year"
+        )
+
+    if method == BASE_LATEST:
+        value = usable[-1]
+        if value <= 0:
+            raise DCFError(
+                f"the most recent full year's FCFF is {value:,.0f}, which is not "
+                "positive; averaging would hide a loss, so pick a different model"
+            )
+        return value, "latest filed full year"
+
+    average = sum(usable) / len(usable)
+    if average <= 0:
+        raise DCFError(
+            f"the {len(usable)}-year average FCFF is {average:,.0f}, which is not "
+            "positive; a DCF on it would be fiction"
+        )
+    return average, f"mean of {len(usable)} filed full years"
+
+
+def base_envelope(history: list[float]) -> dict[str, float] | None:
+    """The trough, average and peak of the filed full years.
+
+    A single point estimate from a volatile history presents one of three possible
+    answers as if it were *the* answer. This returns all three to the caller so a
+    payload can show the width instead. Returns ``None`` when there is nothing to
+    span - fewer than one usable year, or a non-positive average (where a multiple of
+    the mean is meaningless).
+    """
+    usable = [float(v) for v in history if v is not None]
+    if not usable:
+        return None
+    average = sum(usable) / len(usable)
+    if average <= 0:
+        return None
+    return {"trough": min(usable), "average": average, "peak": max(usable)}
+
+

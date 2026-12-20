@@ -169,3 +169,88 @@ def test_comparison_outside_the_peer_range_is_flagged():
     )
     assert comparison.is_outlier is True
     assert "outside peer range" in comparison.describe()
+
+
+# -- per-peer values and the trailing-versus-forward trap ------------------
+#
+# A median with no names asks the reader to trust a number they cannot check. And a
+# trailing discount against peers is only a discount if both sides' earnings are
+# comparable - when a company's forward P/E sits above its trailing, consensus
+# expects earnings to fall and the discount is the market pricing that decline.
+
+def test_every_peer_that_fed_the_median_is_named():
+    """A range without names cannot be reconstructed, and hides a single mover."""
+    fundamentals = {
+        "T.NS": {"trailingPE": 20.0},
+        "A.NS": {"trailingPE": 40.0},
+        "B.NS": {"trailingPE": 45.0},
+        "C.NS": {"trailingPE": 100.0},
+    }
+    comparison = compare_multiples("T.NS", fundamentals)["trailing_pe"]
+    names = dict(comparison.peer_values)
+    assert names == {"A.NS": 40.0, "B.NS": 45.0, "C.NS": 100.0}
+    assert comparison.peer_count == 3
+
+
+def test_per_peer_values_are_ordered_and_exclude_the_target():
+    fundamentals = {
+        "T.NS": {"trailingPE": 20.0},
+        "A.NS": {"trailingPE": 45.0},
+        "B.NS": {"trailingPE": 40.0},
+        "C.NS": {"trailingPE": 100.0},
+    }
+    comparison = compare_multiples("T.NS", fundamentals)["trailing_pe"]
+    order = [value for _, value in comparison.peer_values]
+    assert order == sorted(order)
+    assert "T.NS" not in dict(comparison.peer_values)
+
+
+def test_the_median_still_agrees_with_the_per_peer_values():
+    """The aggregate must be reproducible from the names it was built from."""
+    from statistics import median
+
+    fundamentals = {
+        "T.NS": {"trailingPE": 20.0},
+        "A.NS": {"trailingPE": 45.0},
+        "B.NS": {"trailingPE": 40.0},
+        "C.NS": {"trailingPE": 100.0},
+    }
+    comparison = compare_multiples("T.NS", fundamentals)["trailing_pe"]
+    assert comparison.peer_median == median([v for _, v in comparison.peer_values])
+
+
+def test_falling_earnings_are_called_out_against_a_trailing_discount():
+    """LUPIN live: trailing 19.41x, forward 23.56x - the discount is a cliff."""
+    from equity_research.peers import earnings_direction
+
+    note = earnings_direction(
+        "LUPIN.NS",
+        {"LUPIN.NS": {"trailingPE": 19.41, "forwardPE": 23.56}},
+    )
+    assert note is not None
+    assert "expected to fall" in note
+    assert "not like-for-like" in note
+
+
+def test_rising_earnings_leave_the_trailing_multiple_comparable():
+    from equity_research.peers import earnings_direction
+
+    assert earnings_direction(
+        "A.NS", {"A.NS": {"trailingPE": 30.0, "forwardPE": 22.0}}
+    ) is None
+
+
+def test_flat_earnings_say_nothing():
+    from equity_research.peers import earnings_direction
+
+    assert earnings_direction(
+        "A.NS", {"A.NS": {"trailingPE": 25.0, "forwardPE": 25.0}}
+    ) is None
+
+
+def test_a_missing_forward_multiple_says_nothing_rather_than_guessing():
+    from equity_research.peers import earnings_direction
+
+    assert earnings_direction("A.NS", {"A.NS": {"trailingPE": 25.0}}) is None
+    assert earnings_direction("MISSING.NS", {"A.NS": {"trailingPE": 25.0}}) is None
+
