@@ -450,6 +450,59 @@ def test_the_identity_stays_quiet_without_inputs():
     assert market_cap_agrees(74_543_661_056, None, 157_265_105) == []
 
 
+# -- the guard must actually be wired in -----------------------------------
+#
+# ``market_cap_agrees`` had passing unit tests and still failed to prevent a
+# 10x error, because the payload never carried a market cap for it to check and
+# no test asserted the field reached the caller. A guard that is correct and
+# unconnected is not a guard. The MACPOWER report quoted 25,360cr for a company
+# worth 2,536cr; the identity would have caught it on the day.
+
+def test_the_dcf_payload_carries_a_crore_scale_market_cap():
+    """The report must have a crore figure to quote, so it never divides by 1e7.
+
+    This is the fix for the recurring slip: given ``market_cap_rupees`` and no
+    ``market_cap_cr``, a writer must perform the division themselves, and one
+    power of ten is easy to lose because both answers look like plausible
+    mid-caps beside a share price.
+    """
+    import inspect
+
+    from equity_research import server
+
+    source = inspect.getsource(server._dcf)
+    assert '"market_cap_cr"' in source, (
+        "the payload does not expose a crore-scale market cap, so every report "
+        "must convert rupees by hand - which is where the 10x slip comes from"
+    )
+    assert '"market_cap_rupees"' in source, "the rupee figure must stay checkable"
+    assert "rupee_crore_agrees" in source, "the two forms must be cross-checked"
+
+
+def test_a_ten_x_market_cap_is_caught_by_the_revenue_magnitude():
+    """The check that survives a slip applied to a consistently derived figure."""
+    from equity_research.dcf import price_to_sales_agrees
+
+    revenue = 402e7  # MACPOWER trailing twelve months, Rs 402cr
+    assert price_to_sales_agrees(2_536e7, revenue) == []  # 6.3x, correct
+    notes = price_to_sales_agrees(25_360e7, revenue)  # 63x, the published error
+    assert notes
+    assert "63.1x" in notes[0]
+    assert "unit conversion" in notes[0]
+
+
+def test_the_magnitude_check_does_not_fire_on_expensive_but_real_multiples():
+    from equity_research.dcf import MAX_CREDIBLE_PRICE_TO_SALES, price_to_sales_agrees
+
+    revenue = 1_000e7
+    just_under = (MAX_CREDIBLE_PRICE_TO_SALES - 1) * revenue
+    assert price_to_sales_agrees(just_under, revenue) == []
+    # Missing inputs are a skip, not a finding - absence is not a discrepancy.
+    assert price_to_sales_agrees(None, revenue) == []
+    assert price_to_sales_agrees(1_000e7, None) == []
+    assert price_to_sales_agrees(1_000e7, 0) == []
+
+
 def test_dual_class_company_is_not_reported_as_a_units_error():
     """GOOGL: 5.888bn Class A shares against a cap covering three classes.
 

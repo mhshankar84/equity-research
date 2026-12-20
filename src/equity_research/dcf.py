@@ -386,6 +386,45 @@ def unit_sanity(
     return notes
 
 
+#: A market cap more than this many times trailing revenue is not impossible, but
+#: it is far enough from ordinary that a report should justify it rather than
+#: state it. 50x covers the most expensive quality names in the index; a 10x
+#: units slip routinely lands at 60x or more, which is how the MACPOWER error
+#: (25,360cr on 402cr of revenue = 63x) announced itself and was ignored.
+MAX_CREDIBLE_PRICE_TO_SALES = 50.0
+
+
+def price_to_sales_agrees(
+    market_cap: float | None,
+    revenue: float | None,
+    *,
+    label: str = "market cap",
+) -> list[str]:
+    """Flag a market cap that implies an implausible multiple of revenue.
+
+    This is the coarsest check in the module and the one that catches a slip no
+    identity check can: when the same wrong factor is applied to a *derived*
+    figure, ``market_cap / price / shares`` still closes perfectly, because all
+    three were computed from the same mis-scaled number. Magnitude against a
+    quantity that was *not* derived from it is what breaks the tie.
+
+    A 10x-too-large market cap does not look absurd next to a share price. It
+    looks absurd next to revenue, which is why this is worth asking.
+    """
+    if not market_cap or not revenue or revenue <= 0:
+        return []
+    multiple = market_cap / revenue
+    if multiple <= MAX_CREDIBLE_PRICE_TO_SALES:
+        return []
+    return [
+        (
+            f"{label} implies {multiple:,.1f}x trailing revenue, above "
+            f"{MAX_CREDIBLE_PRICE_TO_SALES:,.0f}x: the figure, the revenue, or a "
+            "unit conversion is wrong. A factor-of-ten slip lands here."
+        )
+    ]
+
+
 def market_cap_agrees(
     market_cap: float | None,
     price: float | None,

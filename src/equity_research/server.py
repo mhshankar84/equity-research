@@ -413,6 +413,7 @@ def _dcf(
         discounted_cash_flow,
         market_cap_agrees,
         normalised_base,
+        price_to_sales_agrees,
         twelve_months,
         unit_sanity,
     )
@@ -532,13 +533,29 @@ def _dcf(
         warning = f"{warning}; {caveat}" if warning else caveat
 
     price = info.get("currentPrice")
+    # The market cap, in every unit a report might need. A report that says
+    # "market cap 25,360cr" for a Rs 2,535 price on 1.00cr shares has divided
+    # rupees by 1e7 and slipped one power of ten: the answer is 2,536cr, and
+    # nothing in a bare rupee figure stops the reader writing the wrong one.
+    # Emitting ``market_cap_cr`` as a field means the report has a crore figure
+    # to quote and never performs the division itself - which is the whole fix.
+    # ``equity_value`` is the DCF's own output and must not be confused with
+    # this: at MACPOWER they are Rs 71cr and Rs 2,536cr respectively.
+    market_cap = info.get("marketCap")
     return {
         "ok": True,
         "ticker": ticker.upper(),
         # Which accounts were valued. Standalone excludes subsidiaries, so this is
         # the value of the standalone entity, not the group.
         "basis": basis,
-        "equity_value": result.equity_value,
+        # DCF output. Named for what it is, because a bare "equity_value" reads
+        # like a market cap and the two differ by an order of magnitude.
+        "dcf_equity_value_rupees": result.equity_value,
+        "dcf_equity_value_cr": crore(result.equity_value),
+        # Market facts. ``market_cap_cr`` is the number a report should quote.
+        "market_cap_rupees": market_cap,
+        "market_cap_cr": crore(market_cap),
+        "shares_outstanding": info.get("sharesOutstanding"),
         "value_per_share": result.value_per_share,
         "market_price": price,
         "upside": (
@@ -581,11 +598,24 @@ def _dcf(
             ttm_revenue, cfo.value, shares=info.get("sharesOutstanding")
         )
         + market_cap_agrees(
-            info.get("marketCap"),
+            market_cap,
             price,
             info.get("sharesOutstanding"),
             implied_shares=info.get("impliedSharesOutstanding"),
         )
+        # The payload's own crore fields, checked against their rupee source. If
+        # market_cap_cr and market_cap_rupees ever disagree the report is quoting
+        # a figure this tool did not produce, and saying so is cheaper than
+        # discovering it in a published number.
+        + rupee_crore_agrees(
+            {
+                "market_cap": (market_cap, crore(market_cap)),
+                "dcf_equity_value": (result.equity_value, crore(result.equity_value)),
+            }
+        )
+        # The coarsest check, and the only one that can catch a slip applied
+        # consistently to a derived figure. Run against trailing revenue.
+        + price_to_sales_agrees(market_cap, ttm_revenue)
         + rupee_crore_agrees(
             {
                 "base_fcff": (base_fcff, crore(base_fcff)),

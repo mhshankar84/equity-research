@@ -347,7 +347,7 @@ Five tools:
 |---|---|
 | `get_assumptions` | Clean Rf with its G-Sec derivation, ERP, `as_of`, `age_days`, `stale` |
 | `cost_of_capital` | Ke, WACC, beta with `r_squared`/`weak_fit`, cost of debt, effective vs statutory tax |
-| `dcf` | EV, equity, per-share, `terminal_share`, `upside` vs market, `value_per_share_envelope` across base years, mid-cycle warning |
+| `dcf` | EV, equity, per-share, `terminal_share`, `upside` vs market, `market_cap_cr`, `dcf_equity_value_cr`, `value_per_share_envelope` across base years, mid-cycle warning |
 | `peer_comparison` | Multiples vs peer median, per-peer values, `as_of`, `earnings_direction`, `outside_peer_range` flag |
 | `statements_for` | Twelve-month window and shares, from the exchange XBRL |
 
