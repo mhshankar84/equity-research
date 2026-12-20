@@ -267,9 +267,11 @@ def _dcf(
         MATERIAL_DEBT_WEIGHT,
         base_year_check,
         discounted_cash_flow,
+        market_cap_agrees,
         twelve_months,
         unit_sanity,
     )
+    from equity_research.formatting import crore
     from equity_research.india import india_capm, wacc, yahoo_symbol
 
     symbol = yahoo_symbol(ticker, exchange=exchange)
@@ -380,9 +382,14 @@ def _dcf(
         "warning": result.warning,
         "unit_checks": unit_sanity(
             ttm_revenue, cfo.value, shares=info.get("sharesOutstanding")
+        )
+        + market_cap_agrees(
+            info.get("marketCap"), price, info.get("sharesOutstanding")
         ),
         "base_year_note": base_year_check(base_fcff, fcff_history),
         "fcff_history": fcff_history,
+        "fcff_history_cr": [crore(v) for v in fcff_history],
+        "base_fcff_cr": crore(base_fcff),
         "cost_of_debt_note": cod_note,
         "assumptions": {
             "risk_free_clean": assumptions.risk_free.clean,

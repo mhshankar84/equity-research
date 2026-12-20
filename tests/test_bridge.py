@@ -335,6 +335,73 @@ def test_the_dcf_warns_when_options_were_not_priced():
     assert "ESOP" in result.warning
 
 
+# -- market cap identity ---------------------------------------------------
+
+def test_market_cap_and_price_must_agree():
+    """The identity that a ratio check cannot see."""
+    from equity_research.dcf import market_cap_agrees
+
+    shares = 157_265_105
+    assert market_cap_agrees(74_543_661_056, 474.0, shares) == []
+
+
+def test_a_crore_rupee_mix_is_caught_by_the_identity():
+    """74,543 instead of 7,454: the exact slip made in prose."""
+    from equity_research.dcf import market_cap_agrees
+
+    notes = market_cap_agrees(745_436_610_560, 474.0, 157_265_105)
+    assert notes
+    assert "crores" in notes[0]
+
+
+def test_the_identity_stays_quiet_without_inputs():
+    from equity_research.dcf import market_cap_agrees
+
+    assert market_cap_agrees(None, 474.0, 157_265_105) == []
+    assert market_cap_agrees(74_543_661_056, None, 157_265_105) == []
+
+
+# -- crore formatting ------------------------------------------------------
+
+def test_crore_divides_by_a_crore_not_a_million():
+    """1,388,394,000 is 139cr. Reading it as 1,388cr is 10x, not 1x."""
+    from equity_research.formatting import crore
+
+    assert crore(1_388_394_000) == "139cr"
+    assert crore(5_166_365_000) == "517cr"
+    assert crore(74_543_659_770) == "7,454cr"
+
+
+def test_crore_distinguishes_missing_from_zero():
+    from equity_research.formatting import crore
+
+    assert crore(None) == "n/a"
+    assert crore(0) == "0cr"
+
+
+def test_crore_note_catches_the_ten_fold_slip():
+    """Every figure written wrongly in the SSWL table, rechecked."""
+    from equity_research.formatting import crore_note
+
+    assert crore_note(1_388_394_000, "1,388cr") is not None
+    assert crore_note(5_166_365_000, "5,166cr") is not None
+    assert crore_note(74_543_659_770, "74,543cr") is not None
+
+
+def test_crore_note_accepts_a_correct_figure():
+    from equity_research.formatting import crore_note
+
+    assert crore_note(1_388_394_000, "139cr") is None
+    assert crore_note(74_543_659_770, "7,454cr") is None
+
+
+def test_crore_note_rejects_unreadable_text():
+    from equity_research.formatting import crore_note
+
+    assert crore_note(1_000_000_000, "about a thousand crore") is not None
+
+
+
 def test_net_debt_still_works_without_a_bridge():
     """Backwards compatibility: mature companies need no bridge."""
     from equity_research.dcf import discounted_cash_flow

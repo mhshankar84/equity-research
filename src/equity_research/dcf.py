@@ -330,6 +330,11 @@ MAX_CFO_TO_REVENUE = 0.8
 MIN_REVENUE_PER_SHARE = 1.0
 MAX_REVENUE_PER_SHARE = 50_000.0
 
+#: A quoted market cap and a quoted share price must agree to within this fraction.
+#: Rupees against crores is the usual cause of a ten-fold disagreement, which is far
+#: outside any genuine rounding.
+MARKET_CAP_TOLERANCE = 0.02
+
 
 def unit_sanity(
     revenue: float | None,
@@ -379,6 +384,49 @@ def unit_sanity(
             )
 
     return notes
+
+
+def market_cap_agrees(
+    market_cap: float | None,
+    price: float | None,
+    shares: float | None,
+    *,
+    currency: str = "INR",
+) -> list[str]:
+    """Check that a quoted market cap is consistent with price and share count.
+
+    This is the identity that catches a written-up figure rather than a computed
+    one: a valuation table can be entirely correct and the sentence beside it can
+    still say "74,543cr" where the data says Rs 74,543,659,770, which is 7,454cr.
+    Dividing rupees by a crore is a 10**7 shift and getting it wrong by one power
+    of ten produces a number that is still plausible in isolation - Rs 7,454cr is
+    a mid-cap, Rs 74,543cr is a large-cap, and nothing about either figure looks
+    impossible next to a share price.
+
+    The test is arithmetic: ``market_cap / shares`` must reproduce the price. It
+    needs no judgement about what the number should be, so it fires on exactly the
+    mistake a ratio check cannot see.
+
+    ``currency`` only labels the note; the units are whatever the caller used, as
+    long as all three inputs are in the same one.
+    """
+    if not market_cap or not price or not shares:
+        return []
+
+    implied = market_cap / shares
+    error = abs(implied - price) / price
+    if error <= MARKET_CAP_TOLERANCE:
+        return []
+
+    direction = "above" if implied > price else "below"
+    return [
+        (
+            f"market cap {market_cap:,.0f} and price {price:,.2f} disagree: "
+            f"{market_cap:,.0f} over {shares:,.0f} shares is {implied:,.2f}, "
+            f"{error:.0%} {direction} the quoted price. A factor near 10 means one "
+            f"figure is in {currency} and the other in crores."
+        )
+    ]
 
 
 def base_year_check(base_fcff: float, history: list[float]) -> str | None:
