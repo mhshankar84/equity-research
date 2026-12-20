@@ -39,6 +39,7 @@ from equity_research.dcf import (
     UnsupportedBusiness,
     check_business_type,
     resolve_wacc,
+    wacc_sensitivity,
 )
 from equity_research.formatting import crore
 from equity_research.valuation import ValuationUnavailable
@@ -314,6 +315,7 @@ def _cost_of_capital(ticker: str, exchange: str, basis: str = "consolidated") ->
         # missing and whether the rate may be used at all.
         "wacc_status": wacc_resolution.status,
         "wacc_note": wacc_resolution.reason,
+        "wacc_assumption": wacc_resolution.assumption,
         "wacc_usable": wacc_resolution.is_usable,
         "debt_weight": wacc_resolution.debt_weight,
         "cost_of_equity_is_not_wacc": (
@@ -342,7 +344,16 @@ def _cost_of_capital(ticker: str, exchange: str, basis: str = "consolidated") ->
         "caveats": [
             note
             for note in (
-                None if cod is not None else "cost of debt unavailable; WACC omitted",
+                # "omitted" was wrong once the immaterial-debt approximation
+                # existed: the rate is present, it is just not measured. The
+                # caveat must match what wacc_status says, or a reader sees a
+                # number beside a sentence claiming there is none.
+                None if cod is not None else (
+                    f"cost of debt not observable; WACC is {wacc_resolution.status}, "
+                    "not calculated"
+                    if wacc_resolution.is_usable
+                    else "cost of debt not observable; WACC unavailable"
+                ),
                 "beta is weakly determined (low r-squared)"
                 if beta.is_weak
                 else None,
@@ -699,6 +710,17 @@ def _dcf(
         # assumption. A reader must not have to guess which.
         "wacc_status": wacc_resolution.status,
         "wacc_note": wacc_resolution.reason,
+        # The approximation named, when there is one. A report quoting an estimated
+        # WACC must state what it assumed, and this is the field to quote.
+        "wacc_assumption": wacc_resolution.assumption,
+        # Does the approximated borrowing cost actually change the answer? Shown as
+        # a table so the width is visible rather than asserted in prose.
+        "wacc_sensitivity": wacc_sensitivity(
+            cost_of_equity=cost_of_equity,
+            equity_value=equity_value,
+            debt_value=debt_value,
+            tax_rate=tax.statutory,
+        ),
         "terminal_growth": result.terminal_growth,
         "terminal_share": result.terminal_share,
         # Every rupee amount carries its unit in the key. A bare "base_fcff":

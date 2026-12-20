@@ -45,17 +45,19 @@ MIN_MONTHS = 12
 #: block exactly the companies whose capital structure is simplest.
 MATERIAL_DEBT_WEIGHT = 0.05
 
-#: A debt rate is treated as *zero* only when the debt is genuinely this small a
-#: share of capital. Below it the debt contribution to WACC is smaller than the
-#: rounding on the equity side, so assuming free debt costs nothing measurable.
-#: Above it - and up to MATERIAL_DEBT_WEIGHT - the debt is real and its price is
-#: unknown, which is a gap that must be disclosed rather than filled with zero.
+#: **A modelling convention, not an established economic rule.** At or below this
+#: debt weight, an unobservable cost of debt is approximated at zero and the result
+#: is labelled ``estimated`` rather than refused. Above it, the rate is withheld.
 #:
-#: NALCO sits at 0.08% and MACPOWER at 0.28%, both rounding. The distinction the
-#: two thresholds draw is: below ROUNDING, assume zero and say so; between
-#: ROUNDING and MATERIAL, carry zero but label WACC estimated; above MATERIAL,
-#: refuse, because an unmeasured cost of debt on real leverage is not a guess
-#: worth making.
+#: Nothing in finance fixes this at 0.5%. It is chosen because the debt
+#: contribution to WACC at that weight is under a basis point for plausible rates,
+#: which is below the precision of a beta estimate, so refusing the valuation would
+#: signal a false precision about the inputs that are measurable. A different
+#: analyst could defend 0.2% or 2%. It is exposed as ``materiality_threshold`` on
+#: :func:`resolve_wacc` so a caller can set another without editing this module.
+#:
+#: The number is a floor for *labelling*, never a claim that the cost of debt was
+#: observed: a company inside the threshold is still ``estimated``.
 ROUNDING_DEBT_WEIGHT = 0.005
 
 #: A base year this far from the multi-year average makes the per-share figure a
@@ -156,6 +158,9 @@ class WACCResolution:
     #: Why the rate is what it is. Always set for ``"estimated"`` and
     #: ``"unavailable"``, so the disclosure cannot be omitted by accident.
     reason: str | None
+    #: The approximation relied on, named, when ``status`` is ``"estimated"``.
+    #: ``None`` when nothing was assumed. A report must quote this verbatim.
+    assumption: str | None = None
 
     @property
     def is_usable(self) -> bool:
@@ -200,25 +205,34 @@ def resolve_wacc(
     equity_value: float,
     debt_value: float,
     tax_rate: float,
+    materiality_threshold: float | None = None,
 ) -> WACCResolution:
     """Build WACC, or explain precisely why it cannot be built.
 
     This is the one place the decision is made, so no caller can quietly assume a
-    discount rate. It returns one of three states:
+    discount rate.
 
-    - ``"calculated"`` - every input is measured. The only state that supports a
-      DCF valuation presented as fair value.
-    - ``"estimated"`` - the debt rate is unmeasurable but the debt weight is
-      below :data:`ROUNDING_DEBT_WEIGHT`, so zero is assumed and *disclosed*. The
-      resulting WACC is carried, labelled, because the error it introduces is
-      smaller than the rounding on the equity side.
-    - ``"unavailable"`` - real leverage whose cost is unknown. ``rate`` is
-      ``None``, and a caller must not value on it.
+    **``calculated``** means every input was measured. **``estimated``** means a
+    stated approximation was needed, and ``assumption`` says which. **``unavailable``**
+    means no usable rate exists and a caller must not value on it.
 
-    **Cost of equity is never substituted for WACC.** For a genuinely debt-free
-    company WACC *equals* the cost of equity, but that is a result of the weights,
-    not a substitute for them, and it is reported as such.
+    A genuinely debt-free company is ``calculated``: with a debt weight of exactly
+    zero, WACC *equals* the cost of equity as a result of the weights, and no
+    approximation is involved.
+
+    A company with debt too small to measure is ``estimated``, **not**
+    ``calculated``, however immaterial the effect. The cost of debt was not
+    observed, so claiming every input was measured would be false; immateriality
+    licenses an approximation and does not turn it into a measurement.
+
+    ``materiality_threshold`` is a modelling convention, not an economic constant.
+    At or below it, an unobservable cost of debt is approximated at zero and the
+    result is labelled; above it, the rate is refused. It defaults to
+    :data:`ROUNDING_DEBT_WEIGHT`.
     """
+    threshold = (
+        ROUNDING_DEBT_WEIGHT if materiality_threshold is None else materiality_threshold
+    )
     total = equity_value + debt_value
     if total <= 0:
         return WACCResolution(
@@ -229,6 +243,20 @@ def resolve_wacc(
         )
 
     debt_weight = debt_value / total
+
+    # Genuinely debt-free: no debt weight, so WACC is the cost of equity by
+    # construction. Nothing is approximated and nothing is substituted.
+    if debt_value <= 0:
+        return WACCResolution(
+            rate=cost_of_equity,
+            status="calculated",
+            debt_weight=0.0,
+            reason=(
+                "no debt, so the capital is entirely equity and WACC equals the cost "
+                "of equity as a result of the weights, not as a substitution"
+            ),
+        )
+
     if cost_of_debt is None:
         if debt_weight > MATERIAL_DEBT_WEIGHT:
             return WACCResolution(
@@ -240,7 +268,7 @@ def resolve_wacc(
                     "not be measured, so the debt weight in WACC is unknown"
                 ),
             )
-        if debt_weight > ROUNDING_DEBT_WEIGHT:
+        if debt_weight > threshold:
             return WACCResolution(
                 rate=wacc(
                     cost_of_equity=cost_of_equity,
@@ -256,8 +284,14 @@ def resolve_wacc(
                     f"{debt_weight:.2%} of capital, so it is carried at 0%; WACC is "
                     "an estimate, not a calculated figure"
                 ),
+                assumption="cost of debt carried at 0%",
             )
-        # Below the rounding threshold: zero is not an assumption worth flagging.
+        # Below the materiality threshold the debt contribution is smaller than the
+        # rounding on the equity side, so zero is a defensible approximation - but
+        # it is still an approximation, not a measurement. Calling this
+        # "calculated" would assert that every input was observed, which is false:
+        # no cost of debt was found. The immateriality is what licenses the guess,
+        # not the existence of a number.
         return WACCResolution(
             rate=wacc(
                 cost_of_equity=cost_of_equity,
@@ -266,13 +300,16 @@ def resolve_wacc(
                 debt_value=debt_value,
                 tax_rate=tax_rate,
             ),
-            status="calculated",
+            status="estimated",
             debt_weight=debt_weight,
             reason=(
-                f"debt is {debt_weight:.2%} of capital, below the "
-                f"{ROUNDING_DEBT_WEIGHT:.1%} rounding threshold; no measurable cost of "
-                "debt exists and none is needed"
+                f"cost of debt was not observable and debt is {debt_weight:.2%} of "
+                f"capital, below the {threshold:.1%} materiality threshold; it is "
+                "approximated at 0% as an immaterial-debt approximation, which moves "
+                "WACC by less than a basis point here. WACC is an estimate, not a "
+                "calculated figure"
             ),
+            assumption="immaterial-debt approximation: cost of debt carried at 0%",
         )
 
     return WACCResolution(
@@ -287,6 +324,42 @@ def resolve_wacc(
         debt_weight=debt_weight,
         reason=None,
     )
+
+
+def wacc_sensitivity(
+    *,
+    cost_of_equity: float,
+    equity_value: float,
+    debt_value: float,
+    tax_rate: float,
+    rates: tuple[float, ...] = (0.0, 0.06, 0.08, 0.10, 0.12, 0.15),
+) -> list[dict[str, float]]:
+    """WACC across a range of plausible borrowing costs.
+
+    This answers the only question that matters when the cost of debt was
+    approximated: *does the assumption change the answer?* If WACC moves by a basis
+    point between a 6% and a 15% cost of debt, the approximation is safe and saying
+    so is more useful than either quoting a single figure or refusing outright. If
+    it moves materially, the approximation is load-bearing and the valuation must
+    not be presented as if it were measured.
+
+    Returned as data rather than prose so a report can show the table and a reader
+    can see the width rather than being told it is narrow.
+    """
+    total = equity_value + debt_value
+    if total <= 0:
+        return []
+    out: list[dict[str, float]] = []
+    for rate in rates:
+        value = wacc(
+            cost_of_equity=cost_of_equity,
+            cost_of_debt=rate,
+            equity_value=equity_value,
+            debt_value=debt_value,
+            tax_rate=tax_rate,
+        )
+        out.append({"cost_of_debt": rate, "wacc": value})
+    return out
 
 
 def check_terminal_growth(terminal_growth: float, risk_free: float) -> None:

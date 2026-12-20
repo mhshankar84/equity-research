@@ -497,8 +497,13 @@ def test_a_missing_cost_of_debt_never_defaults_to_zero_silently():
     assert "estimate, not a calculated figure" in r.reason
 
 
-def test_rounding_level_debt_needs_no_assumption():
-    """MACPOWER's 0.28% and NALCO's 0.08% are smaller than the rounding error."""
+def test_immaterial_debt_is_estimated_not_calculated():
+    """A 0.28% debt weight is still *unmeasured* debt.
+
+    The immateriality of the effect licenses an approximation; it does not turn an
+    approximation into a measurement. Claiming "calculated" would assert every
+    input was observed, and the cost of debt was not.
+    """
     from equity_research.dcf import resolve_wacc
 
     for equity, debt in ((2536.0, 7.1), (69_792.0, 57.9)):
@@ -506,8 +511,87 @@ def test_rounding_level_debt_needs_no_assumption():
             cost_of_equity=0.1383, cost_of_debt=None, equity_value=equity,
             debt_value=debt, tax_rate=0.2517,
         )
-        assert r.status == "calculated"
+        assert r.status == "estimated"
         assert r.rate is not None
+        assert "immaterial-debt approximation" in r.assumption
+        assert "not a calculated figure" in r.reason
+
+
+def test_a_genuinely_debt_free_company_is_calculated():
+    """No debt means no debt weight, so WACC equals Ke by construction."""
+    from equity_research.dcf import resolve_wacc
+
+    r = resolve_wacc(
+        cost_of_equity=0.1362, cost_of_debt=None, equity_value=1000.0,
+        debt_value=0.0, tax_rate=0.2517,
+    )
+    assert r.status == "calculated"
+    assert r.rate == pytest.approx(0.1362)
+    assert r.assumption is None, "nothing was assumed, so nothing to disclose"
+
+
+def test_the_materiality_threshold_is_a_convention_not_a_fact():
+    """The boundary is configurable, and moving it moves the label."""
+    from equity_research.dcf import resolve_wacc
+
+    # 1% debt: below a 2% threshold, above the default 0.5%.
+    kwargs = {
+        "cost_of_equity": 0.14,
+        "cost_of_debt": None,
+        "equity_value": 990.0,
+        "debt_value": 10.0,
+        "tax_rate": 0.25,
+    }
+    default = resolve_wacc(**kwargs)
+    loose = resolve_wacc(**kwargs, materiality_threshold=0.02)
+    assert default.status == "estimated"
+    assert loose.status == "estimated", (
+        "raising the threshold must not promote an approximation to a measurement"
+    )
+    assert "2.0%" in loose.reason
+
+
+# -- sensitivity around the boundary ---------------------------------------
+
+def test_plausible_borrowing_costs_barely_move_an_immaterial_wacc():
+    """MACPOWER: is the 0% assumption load-bearing, or noise?
+
+    If WACC spans less than ~10bp across borrowing costs of 0%-15%, the
+    approximation cannot change the conclusion and the report can say so with a
+    number instead of a shrug.
+    """
+    from equity_research.dcf import wacc_sensitivity
+
+    rows = wacc_sensitivity(
+        cost_of_equity=0.1383, equity_value=2536.0, debt_value=7.1, tax_rate=0.2517,
+    )
+    rates = [r["wacc"] for r in rows]
+    assert len(rows) == 6
+    spread = max(rates) - min(rates)
+    assert spread < 0.001, f"immaterial debt moved WACC by {spread:.4%}, not immaterial"
+    # And the movement is monotonic: dearer debt cannot lower WACC.
+    assert rates == sorted(rates)
+
+
+def test_plausible_borrowing_costs_move_a_material_wacc_a_lot():
+    """The same table on real leverage must show the assumption bites."""
+    from equity_research.dcf import wacc_sensitivity
+
+    rows = wacc_sensitivity(
+        cost_of_equity=0.15, equity_value=500.0, debt_value=500.0, tax_rate=0.25,
+    )
+    rates = [r["wacc"] for r in rows]
+    spread = max(rates) - min(rates)
+    # A 50/50 structure: 0% vs 15% debt is a ~5.6% swing in WACC.
+    assert spread > 0.05, f"material leverage moved WACC by only {spread:.2%}"
+
+
+def test_sensitivity_is_empty_without_capital():
+    from equity_research.dcf import wacc_sensitivity
+
+    assert wacc_sensitivity(
+        cost_of_equity=0.14, equity_value=0.0, debt_value=0.0, tax_rate=0.25,
+    ) == []
 
 
 def test_cost_of_equity_is_never_substituted_for_wacc():
