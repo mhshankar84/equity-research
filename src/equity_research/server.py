@@ -384,7 +384,10 @@ def _dcf(
             ttm_revenue, cfo.value, shares=info.get("sharesOutstanding")
         )
         + market_cap_agrees(
-            info.get("marketCap"), price, info.get("sharesOutstanding")
+            info.get("marketCap"),
+            price,
+            info.get("sharesOutstanding"),
+            implied_shares=info.get("impliedSharesOutstanding"),
         ),
         "base_year_note": base_year_check(base_fcff, fcff_history),
         "fcff_history": fcff_history,

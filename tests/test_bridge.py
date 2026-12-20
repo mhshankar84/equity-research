@@ -361,6 +361,41 @@ def test_the_identity_stays_quiet_without_inputs():
     assert market_cap_agrees(74_543_661_056, None, 157_265_105) == []
 
 
+def test_dual_class_company_is_not_reported_as_a_units_error():
+    """GOOGL: 5.888bn Class A shares against a cap covering three classes.
+
+    The single-class count gives 589.83 for a 282.49 price. impliedShares
+    divides back exactly, so the guard must stay silent rather than blame units.
+    """
+    from equity_research.dcf import market_cap_agrees
+
+    assert market_cap_agrees(
+        3_472_931_946_496, 282.49, 5_888_000_000, implied_shares=12_294_000_000
+    ) == []
+
+
+def test_without_implied_shares_a_dual_class_gap_says_so():
+    """With no second count available it must not claim a power-of-ten error."""
+    from equity_research.dcf import market_cap_agrees
+
+    notes = market_cap_agrees(3_472_931_946_496, 282.49, 5_888_000_000)
+    assert notes
+    assert "share class" in notes[0]
+    assert "crores" not in notes[0]
+
+
+def test_a_real_ten_fold_error_still_fires_with_implied_shares_present():
+    """The dual-class escape must not silence an actual units slip."""
+    from equity_research.dcf import market_cap_agrees
+
+    shares = 157_265_105
+    notes = market_cap_agrees(
+        745_436_610_560, 474.0, shares, implied_shares=shares
+    )
+    assert notes
+    assert "crores" in notes[0]
+
+
 # -- crore formatting ------------------------------------------------------
 
 def test_crore_divides_by_a_crore_not_a_million():
@@ -396,9 +431,31 @@ def test_crore_note_accepts_a_correct_figure():
 
 
 def test_crore_note_rejects_unreadable_text():
-    from equity_research.formatting import crore_note
+    """It must refuse what it cannot verify, not pass it silently."""
+    from equity_research.formatting import UncheckableText, crore_note
 
-    assert crore_note(1_000_000_000, "about a thousand crore") is not None
+    for text in ("about a thousand crore", "139-140cr", "~140cr", ""):
+        with pytest.raises(UncheckableText):
+            crore_note(1_000_000_000, text)
+
+
+def test_a_bare_number_without_a_unit_is_refused():
+    """'139' could be rupees, lakhs or crores; passing it would check nothing."""
+    from equity_research.formatting import UncheckableText, crore_note
+
+    with pytest.raises(UncheckableText, match="no unit"):
+        crore_note(1_388_394_000, "139")
+
+
+def test_prose_is_refused_rather_than_reported_as_correct():
+    """A paragraph with a wrong figure in it must not come back clean."""
+    from equity_research.formatting import UncheckableText, crore_note
+
+    with pytest.raises(UncheckableText):
+        crore_note(
+            1_388_394_000,
+            "SSWL generated 1,388cr of free cash flow against a 7,454cr cap.",
+        )
 
 
 

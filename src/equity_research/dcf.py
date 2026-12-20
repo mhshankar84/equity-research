@@ -391,6 +391,7 @@ def market_cap_agrees(
     price: float | None,
     shares: float | None,
     *,
+    implied_shares: float | None = None,
     currency: str = "INR",
 ) -> list[str]:
     """Check that a quoted market cap is consistent with price and share count.
@@ -403,28 +404,57 @@ def market_cap_agrees(
     a mid-cap, Rs 74,543cr is a large-cap, and nothing about either figure looks
     impossible next to a share price.
 
-    The test is arithmetic: ``market_cap / shares`` must reproduce the price. It
-    needs no judgement about what the number should be, so it fires on exactly the
-    mistake a ratio check cannot see.
+    **Share basis.** The identity only means anything when all three inputs
+    describe the same shares, and a vendor's numbers often do not agree. Google
+    reports 5.888bn Class A shares against a market cap covering all three
+    classes, so ``market_cap / shares`` comes out at 589.83 for a 282.49 price -
+    a 109% gap that is a share-class mismatch, not a units error. The same holds
+    for Meta (15%) and Berkshire's B shares (51%). In every one of those,
+    ``impliedSharesOutstanding`` divides the market cap back to the quoted price
+    exactly, which is what makes it the right denominator.
+
+    So ``implied_shares`` is tried first and silences the check when it agrees.
+    A mismatch is only reported when no candidate reproduces the price, which
+    keeps the guard aimed at a real factor-of-ten slip instead of firing on
+    every dual-class listing. ADRs are unaffected: the vendor keeps a single
+    consistent basis per symbol, so INFY.NS and INFY both agree as quoted.
 
     ``currency`` only labels the note; the units are whatever the caller used, as
-    long as all three inputs are in the same one.
+    long as all inputs are in the same one.
     """
-    if not market_cap or not price or not shares:
+    if not market_cap or not price:
         return []
 
-    implied = market_cap / shares
+    candidates = [
+        ("shares outstanding", shares),
+        ("implied shares outstanding", implied_shares),
+    ]
+    usable = [(name, n) for name, n in candidates if n]
+    if not usable:
+        return []
+
+    for _name, count in usable:
+        if abs(market_cap / count - price) / price <= MARKET_CAP_TOLERANCE:
+            return []
+
+    name, count = usable[-1]
+    implied = market_cap / count
     error = abs(implied - price) / price
-    if error <= MARKET_CAP_TOLERANCE:
-        return []
-
     direction = "above" if implied > price else "below"
+
+    # A whole-share-class gap looks nothing like a power of ten, so say which
+    # one this is rather than blaming units for a dual-class listing.
+    hint = (
+        "If the company has more than one share class, no single count will "
+        "reproduce the price and this check cannot be used."
+        if error < 5
+        else f"A factor near 10 means one figure is in {currency} and the other in crores."
+    )
     return [
         (
             f"market cap {market_cap:,.0f} and price {price:,.2f} disagree: "
-            f"{market_cap:,.0f} over {shares:,.0f} shares is {implied:,.2f}, "
-            f"{error:.0%} {direction} the quoted price. A factor near 10 means one "
-            f"figure is in {currency} and the other in crores."
+            f"{market_cap:,.0f} over {name} {count:,.0f} is {implied:,.2f}, "
+            f"{error:.0%} {direction} the quoted price. {hint}"
         )
     ]
 
