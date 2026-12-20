@@ -271,7 +271,7 @@ def _dcf(
         twelve_months,
         unit_sanity,
     )
-    from equity_research.formatting import crore
+    from equity_research.formatting import crore, rupee_crore_agrees
     from equity_research.india import india_capm, wacc, yahoo_symbol
 
     symbol = yahoo_symbol(ticker, exchange=exchange)
@@ -377,8 +377,17 @@ def _dcf(
         "wacc": result.wacc,
         "terminal_growth": result.terminal_growth,
         "terminal_share": result.terminal_share,
-        "base_fcff": result.base_fcff,
-        "window": {"cfo": cfo.value, "capex": capex.value, "months": cfo.months},
+        # Every rupee amount carries its unit in the key. A bare "base_fcff":
+        # 1388394000 asks the reader to infer rupees, and grouping the leading
+        # digits gives 1,388 - a million-fold slip that still looks plausible
+        # beside a share price. The *_cr fields are the only ones a report
+        # should quote.
+        "base_fcff_rupees": result.base_fcff,
+        "window_rupees": {
+            "cfo": cfo.value,
+            "capex": capex.value,
+            "months": cfo.months,
+        },
         "warning": result.warning,
         "unit_checks": unit_sanity(
             ttm_revenue, cfo.value, shares=info.get("sharesOutstanding")
@@ -388,9 +397,20 @@ def _dcf(
             price,
             info.get("sharesOutstanding"),
             implied_shares=info.get("impliedSharesOutstanding"),
+        )
+        + rupee_crore_agrees(
+            {
+                "base_fcff": (base_fcff, crore(base_fcff)),
+                **{
+                    f"fcff_history[{i}]": (v, c)
+                    for i, (v, c) in enumerate(
+                        zip(fcff_history, [crore(v) for v in fcff_history], strict=True)
+                    )
+                },
+            }
         ),
         "base_year_note": base_year_check(base_fcff, fcff_history),
-        "fcff_history": fcff_history,
+        "fcff_history_rupees": fcff_history,
         "fcff_history_cr": [crore(v) for v in fcff_history],
         "base_fcff_cr": crore(base_fcff),
         "cost_of_debt_note": cod_note,

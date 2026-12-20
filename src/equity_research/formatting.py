@@ -37,6 +37,39 @@ def crore(value: float | None, *, places: int = 0) -> str:
     return f"{amount:,.{places}f}cr"
 
 
+def rupees_to_crore(value: float | None) -> float | None:
+    """The numeric crore value, for comparing against a rounded string."""
+    return None if value is None else value / CRORE
+
+
+def rupee_crore_agrees(pairs: dict[str, tuple[float | None, str]]) -> list[str]:
+    """Check that every ``(rupees, rendered_crore)`` pair tells the same story.
+
+    A payload carries both forms because a reader may need either, and the two
+    drifting apart is exactly the recurring failure: ``1388394000`` next to
+    ``"139cr"`` is consistent, but a figure read off the rupees field as
+    ``1,388`` disagrees with its own crore field by a factor of ten and nothing
+    in the payload notices.
+
+    The comparison is against the whole-crore rendering, so it tolerates the
+    rounding ``crore()`` applies (half a crore) and flags anything structurally
+    wrong. An unreadable rendered value is itself a finding rather than a
+    silent skip.
+    """
+    findings: list[str] = []
+    for name, (value, rendered) in pairs.items():
+        if value is None or rendered == "n/a":
+            continue
+        try:
+            note = crore_note(value, rendered)
+        except UncheckableText as exc:
+            findings.append(f"{name}: {exc}")
+            continue
+        if note is not None:
+            findings.append(f"{name}: {note}")
+    return findings
+
+
 class UncheckableText(ValueError):
     """The string is not exactly one crore figure, so it cannot be verified."""
 

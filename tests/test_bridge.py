@@ -470,6 +470,51 @@ def test_net_debt_still_works_without_a_bridge():
     assert result.warning is None
     assert result.value_per_share == pytest.approx((result.enterprise_value - 100.0) / 10.0)
 
+
+# -- rupees / crore pair agreement -----------------------------------------
+
+def test_a_rupees_and_crore_pair_must_tell_the_same_story():
+    """The payload carries both; drifting apart is the recurring 10x."""
+    from equity_research.formatting import rupee_crore_agrees
+
+    assert rupee_crore_agrees({"base_fcff": (1_388_394_000, "139cr")}) == []
+
+
+def test_drift_between_the_pair_is_reported_with_its_factor():
+    from equity_research.formatting import rupee_crore_agrees
+
+    notes = rupee_crore_agrees({"base_fcff": (1_388_394_000, "1,388cr")})
+    assert notes and "10.0x" in notes[0]
+
+
+def test_a_crore_field_with_no_unit_is_reported():
+    from equity_research.formatting import rupee_crore_agrees
+
+    notes = rupee_crore_agrees({"base_fcff": (1_388_394_000, "1388")})
+    assert notes and "no unit" in notes[0]
+
+
+def test_missing_values_are_skipped_rather_than_flagged():
+    from equity_research.formatting import rupee_crore_agrees
+
+    assert rupee_crore_agrees({"x": (None, "n/a")}) == []
+
+
+def test_the_dcf_payload_names_its_units():
+    """A bare 'base_fcff': 1388394000 invites reading 1,388 off the front."""
+    import inspect
+
+    from equity_research import server
+
+    source = inspect.getsource(server._dcf)
+    assert '"base_fcff_rupees"' in source
+    assert '"base_fcff_cr"' in source
+    # The unqualified key must be gone. The local variable of that name stays,
+    # so match the quoted dict key rather than the identifier.
+    assert '\n        "base_fcff":' not in source
+    assert '\n        "window":' not in source
+    assert '\n        "fcff_history":' not in source
+
 def test_unpriced_items_are_reported_rather_than_silent():
     """A zero options value must not read as 'this company has no options'."""
     notes = " ".join(EquityBridge().unpriced_notes())
