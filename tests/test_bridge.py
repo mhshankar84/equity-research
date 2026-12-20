@@ -594,6 +594,216 @@ def test_sensitivity_is_empty_without_capital():
     ) == []
 
 
+# -- assumption materiality is separate from calculation status -------------
+#
+# Two different questions: was every input measured (status), and how much does
+# the guess matter (materiality)? Conflating them is how "the effect is small"
+# quietly becomes "the input was measured".
+
+def test_materiality_levels_are_a_fixed_vocabulary():
+    from equity_research import dcf
+
+    assert {
+        dcf.MATERIALITY_LOW,
+        dcf.MATERIALITY_MODERATE,
+        dcf.MATERIALITY_HIGH,
+        dcf.MATERIALITY_UNDETERMINED,
+    } == {"low", "moderate", "high", "undetermined"}
+
+
+def test_an_unavailable_wacc_is_never_low_materiality():
+    """The upgrade this design forbids, asserted directly.
+
+    A narrower spread is not evidence the rate exists, and no plausible scenario
+    makes an unavailable WACC usable.
+    """
+    from equity_research.dcf import classify_wacc_materiality
+
+    m = classify_wacc_materiality(status="unavailable", sensitivity=[])
+    assert m.level == "undetermined"
+    assert m.level != "low"
+    assert m.value_spread is None
+
+    # Even handed an attractive valuation band, the level must not move.
+    m2 = classify_wacc_materiality(
+        status="unavailable", sensitivity=[],
+        value_low=100.0, value_high=102.0, value_assessed=True,
+    )
+    assert m2.level == "undetermined"
+    assert m2.value_assessed is False
+
+
+def test_a_calculated_wacc_has_nothing_to_grade():
+    from equity_research.dcf import classify_wacc_materiality, wacc_sensitivity
+
+    m = classify_wacc_materiality(
+        status="calculated",
+        sensitivity=wacc_sensitivity(
+            cost_of_equity=0.14, equity_value=1000.0, debt_value=0.0, tax_rate=0.25
+        ),
+    )
+    assert m.level == "low"
+    assert m.wacc_spread == 0.0
+    assert m.value_spread is None
+
+
+def test_low_materiality_never_upgrades_the_status():
+    """The disclosure must say so in words, not merely imply it by a field name."""
+    from equity_research.dcf import classify_wacc_materiality, wacc_sensitivity
+
+    s = wacc_sensitivity(
+        cost_of_equity=0.1383, equity_value=2536.0, debt_value=7.1, tax_rate=0.2517
+    )
+    m = classify_wacc_materiality(status="estimated", sensitivity=s)
+    assert m.level == "low"
+    assert "does NOT mean the input was measured" in m.note
+    assert "remains an estimate" in m.note.replace("WACC ", "WACC ")
+
+
+def test_materiality_boundary_around_the_low_threshold():
+    """Just inside and just outside the 10bp low bound, with no valuation."""
+    from equity_research.dcf import (
+        LOW_MATERIALITY_WACC_SPREAD,
+        classify_wacc_materiality,
+    )
+
+    inside = [
+        {"cost_of_debt": 0.0, "wacc": 0.1300},
+        {"cost_of_debt": 0.12, "wacc": 0.1300 + LOW_MATERIALITY_WACC_SPREAD - 1e-6},
+    ]
+    outside = [
+        {"cost_of_debt": 0.0, "wacc": 0.1300},
+        {"cost_of_debt": 0.12, "wacc": 0.1300 + LOW_MATERIALITY_WACC_SPREAD + 1e-6},
+    ]
+    assert classify_wacc_materiality(
+        status="estimated", sensitivity=inside
+    ).level == "low"
+    assert classify_wacc_materiality(
+        status="estimated", sensitivity=outside
+    ).level == "moderate"
+
+
+def test_a_large_valuation_swing_outranks_a_small_wacc_swing():
+    """WACC can look stable while a perpetuity amplifies it per-share."""
+    from equity_research.dcf import (
+        HIGH_MATERIALITY_VALUE_SPREAD,
+        classify_wacc_materiality,
+    )
+
+    tiny_wacc = [
+        {"cost_of_debt": 0.0, "wacc": 0.1300},
+        {"cost_of_debt": 0.12, "wacc": 0.1301},
+    ]
+    big_value = 100.0 * (1 + HIGH_MATERIALITY_VALUE_SPREAD * 2)
+    m = classify_wacc_materiality(
+        status="estimated", sensitivity=tiny_wacc,
+        value_low=100.0, value_high=big_value, value_assessed=True,
+    )
+    assert m.level == "high"
+    assert m.value_spread is not None
+    assert m.value_spread > HIGH_MATERIALITY_VALUE_SPREAD
+
+
+def test_an_unassessed_valuation_is_reported_as_unassessed():
+    """A spread needs a valid DCF; without one the grade rests on WACC and says so."""
+    from equity_research.dcf import classify_wacc_materiality, wacc_sensitivity
+
+    s = wacc_sensitivity(
+        cost_of_equity=0.1383, equity_value=2536.0, debt_value=7.1, tax_rate=0.2517
+    )
+    m = classify_wacc_materiality(status="estimated", sensitivity=s, value_assessed=False)
+    assert m.value_assessed is False
+    assert m.value_spread is None
+    assert "valuation not assessed" in m.basis
+
+
+def test_thin_sensitivity_is_undetermined_rather_than_reassuring():
+    from equity_research.dcf import classify_wacc_materiality
+
+    m = classify_wacc_materiality(
+        status="estimated", sensitivity=[{"cost_of_debt": 0.0, "wacc": 0.13}]
+    )
+    assert m.level == "undetermined"
+    assert m.level != "low"
+
+
+# -- materiality must never override a validity gate -----------------------
+
+def test_materiality_cannot_turn_an_unavailable_dcf_into_a_valuation():
+    """The regression that matters: no materiality label may resurrect a value."""
+    import inspect
+
+    from equity_research import server
+
+    source = inspect.getsource(server._dcf_without_wacc)
+    # The unavailable payload must carry no valuation, whatever the materiality.
+    assert '"value_per_share": None' in source
+    assert '"upside": None' in source
+    assert '"valid_for_investment_decision": False' in source
+    assert '"level": "undetermined"' in source
+
+
+def test_the_valuation_spread_is_assessed_only_on_a_valid_dcf():
+    """The gate lives in `value_assessed`, and the classifier must honour it.
+
+    This is where a spread would leak: if the classifier computed a valuation
+    spread from values it was handed without checking `value_assessed`, a spread
+    across an invalid DCF would be reported as if it meant something. Passed no
+    values, it must report the valuation as unassessed.
+    """
+    from equity_research.dcf import classify_wacc_materiality, wacc_sensitivity
+
+    s = wacc_sensitivity(
+        cost_of_equity=0.1383, equity_value=2536.0, debt_value=7.1, tax_rate=0.2517
+    )
+    # No values supplied: the DCF was not valid, so nothing to assess.
+    m = classify_wacc_materiality(status="estimated", sensitivity=s, value_assessed=False)
+    assert m.value_assessed is False
+    assert m.value_spread is None
+    assert "valuation not assessed" in m.basis
+
+    # Values supplied but the gate is closed: they must be ignored, not used.
+    m2 = classify_wacc_materiality(
+        status="estimated", sensitivity=s,
+        value_low=100.0, value_high=200.0, value_assessed=False,
+    )
+    assert m2.value_assessed is False
+    assert m2.value_spread is None, (
+        "a valuation spread was computed despite value_assessed=False, so an "
+        "invalid DCF would be graded on a meaningless range"
+    )
+    assert m2.level == m.level
+
+
+def test_the_status_vocabulary_did_not_grow():
+    """Three statuses, as agreed. Materiality is a separate field, not a 4th."""
+    import inspect
+
+    from equity_research import server
+
+    source = inspect.getsource(server)
+    for forbidden in (
+        "estimated_immaterial",
+        "estimated_material",
+        "calculated_approximately",
+    ):
+        assert forbidden not in source, f"{forbidden} must not exist as a status"
+
+
+def test_payload_separates_the_two_concepts():
+    """`assumption_materiality` is reported beside `wacc_status`, never inside it."""
+    import inspect
+
+    from equity_research import server
+
+    for fn in (server._dcf, server._cost_of_capital, server._dcf_without_wacc):
+        source = inspect.getsource(fn)
+        assert '"wacc_status"' in source, f"{fn.__name__} lost its status field"
+        assert "assumption_materiality" in source, (
+            f"{fn.__name__} does not report assumption materiality"
+        )
+
+
 def test_cost_of_equity_is_never_substituted_for_wacc():
     """For a levered company WACC must sit below Ke, because debt is cheaper.
 

@@ -362,6 +362,193 @@ def wacc_sensitivity(
     return out
 
 
+#: Materiality of an *approximation* on the answer, kept deliberately separate from
+#: the validity of the calculation. These are different questions:
+#:
+#:   status                  was every input measured?     calculated / estimated / unavailable
+#:   assumption_materiality  how much does the guess matter? low / moderate / high / undetermined
+#:
+#: A low materiality NEVER upgrades an estimate into a measurement. It says the guess
+#: does not change the answer much; it does not say the input was observed. An
+#: ``unavailable`` status overrides any materiality, because a rate that does not
+#: exist cannot be made usable by showing a hypothetical one would have mattered
+#: little.
+MATERIALITY_LOW = "low"
+MATERIALITY_MODERATE = "moderate"
+MATERIALITY_HIGH = "high"
+MATERIALITY_UNDETERMINED = "undetermined"
+
+#: Basis-point spelling of the WACC spread bounding "low". Ten basis points is below
+#: the noise of the inputs that *were* measured - the beta alone carries a standard
+#: error several times larger - so a guess moving WACC by less than this cannot
+#: change a conclusion the measured inputs already cannot reach.
+LOW_MATERIALITY_WACC_SPREAD = 0.0010
+
+#: A valuation move above this fraction means the approximation could flip a
+#: buy/hold decision on its own. Used only when a DCF value exists and is valid.
+HIGH_MATERIALITY_VALUE_SPREAD = 0.10
+
+#: Repeated verbatim wherever materiality is reported, because the likeliest
+#: misreading of a "low" label is that it upgrades the input.
+LOW_MATERIALITY_DISCLOSURE = (
+    "Low materiality means the approximation does not materially change WACC or the "
+    "valuation. It does NOT mean the input was measured: the cost of debt remains "
+    "unobservable, WACC remains an estimate, and the calculation status stays "
+    "'estimated'."
+)
+
+
+@dataclass(frozen=True)
+class AssumptionMateriality:
+    """How much an approximation moves the answer. Not a statement of validity.
+
+    Reported beside ``status`` and never replacing it. The two interact in only one
+    direction: an ``unavailable`` status overrides any materiality.
+    """
+
+    level: str
+    #: WACC observed across the sensitivity at plausible borrowing costs.
+    wacc_spread: float | None
+    #: Valuation observed across the same range. ``None`` when the DCF did not pass
+    #: its other validity gates, because a spread across an invalid valuation says
+    #: nothing about anything.
+    value_spread: float | None
+    #: What was measured, in words, so the level is auditable rather than asserted.
+    basis: str
+    #: Mandatory restatement that low materiality is not a measurement.
+    note: str
+    #: True when a DCF value existed and was valid, so the valuation spread is real.
+    value_assessed: bool = False
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "level": self.level,
+            "wacc_spread_bp": (
+                None if self.wacc_spread is None else round(self.wacc_spread * 10_000, 2)
+            ),
+            "value_spread_pct": (
+                None if self.value_spread is None else round(self.value_spread * 100, 2)
+            ),
+            "value_assessed": self.value_assessed,
+            "basis": self.basis,
+            "note": self.note,
+        }
+
+
+def classify_wacc_materiality(
+    *,
+    status: str,
+    sensitivity: list[dict[str, float]],
+    value_low: float | None = None,
+    value_high: float | None = None,
+    value_assessed: bool = False,
+    low_wacc_spread: float = LOW_MATERIALITY_WACC_SPREAD,
+    high_value_spread: float = HIGH_MATERIALITY_VALUE_SPREAD,
+) -> AssumptionMateriality:
+    """Grade how much an approximated WACC assumption changes the answer.
+
+    ``status`` gates everything:
+
+    - ``calculated`` returns ``low`` with nothing assumed.
+    - ``unavailable`` returns ``undetermined``, deliberately **not** ``low``. An
+      approximation that was never usable has no narrower a range of outcomes for
+      being immaterial, and letting this read ``low`` would invite exactly the
+      upgrade the status rules forbid.
+    - ``estimated`` is graded from the spread.
+
+    ``value_low``/``value_high`` are per-share values at the ends of the WACC
+    sensitivity, supplied **only** when the DCF passed its other validity gates.
+    When absent the grade rests on WACC alone and says so, because a valuation
+    spread computed on an invalid DCF is a number without meaning.
+
+    Returns ``undetermined`` when the sensitivity is too thin to compute a spread,
+    rather than defaulting to ``low``. Silence is not reassurance.
+    """
+    if status == "calculated":
+        return AssumptionMateriality(
+            level=MATERIALITY_LOW,
+            wacc_spread=0.0,
+            value_spread=None,
+            basis="no input was approximated, so there is no assumption to quantify",
+            note="WACC was calculated from measured inputs; no approximation applies.",
+            value_assessed=False,
+        )
+
+    if status != "estimated":
+        return AssumptionMateriality(
+            level=MATERIALITY_UNDETERMINED,
+            wacc_spread=None,
+            value_spread=None,
+            basis=(
+                f"WACC status is '{status}', so there is no usable rate whose "
+                "sensitivity could be quantified"
+            ),
+            note=(
+                "Materiality is not assessed for an unavailable WACC. A narrow "
+                "spread cannot make a rate that does not exist usable."
+            ),
+            value_assessed=False,
+        )
+
+    rates = [row["wacc"] for row in sensitivity if row.get("wacc") is not None]
+    if len(rates) < 2:
+        return AssumptionMateriality(
+            level=MATERIALITY_UNDETERMINED,
+            wacc_spread=None,
+            value_spread=None,
+            basis="sensitivity returned fewer than two rates, so no spread exists",
+            note=LOW_MATERIALITY_DISCLOSURE,
+            value_assessed=False,
+        )
+
+    wacc_spread = max(rates) - min(rates)
+
+    value_spread: float | None = None
+    if (
+        value_assessed
+        and value_low is not None
+        and value_high is not None
+        and value_low > 0
+    ):
+        value_spread = abs(value_high - value_low) / value_low
+
+    suffix = (
+        f"; valuation moves {value_spread:.1%}"
+        if value_spread is not None
+        else "; valuation not assessed"
+    )
+
+    # The valuation dominates when assessed: WACC can look stable while a
+    # long-dated perpetuity amplifies it into a large per-share swing.
+    if value_spread is not None and value_spread > high_value_spread:
+        level = MATERIALITY_HIGH
+        basis = (
+            f"valuation moves {value_spread:.1%} across the WACC range "
+            f"({wacc_spread * 10_000:.2f}bp of WACC), above {high_value_spread:.0%}"
+        )
+    elif wacc_spread <= low_wacc_spread:
+        level = MATERIALITY_LOW
+        basis = (
+            f"WACC moves {wacc_spread * 10_000:.2f}bp across plausible borrowing "
+            f"costs, within the {low_wacc_spread * 10_000:.0f}bp low bound{suffix}"
+        )
+    else:
+        level = MATERIALITY_MODERATE
+        basis = (
+            f"WACC moves {wacc_spread * 10_000:.2f}bp across plausible borrowing "
+            f"costs, beyond the {low_wacc_spread * 10_000:.0f}bp low bound{suffix}"
+        )
+
+    return AssumptionMateriality(
+        level=level,
+        wacc_spread=wacc_spread,
+        value_spread=value_spread,
+        basis=basis,
+        note=LOW_MATERIALITY_DISCLOSURE,
+        value_assessed=value_assessed,
+    )
+
+
 def check_terminal_growth(terminal_growth: float, risk_free: float) -> None:
     """Refuse a perpetual growth rate the currency cannot support.
 

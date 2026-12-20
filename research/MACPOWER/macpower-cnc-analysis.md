@@ -143,12 +143,35 @@ This is stated plainly rather than buried:
 | Effective tax | 25.09% (statutory 25.17%) | measured |
 | **WACC** | **13.79%** | **`estimated`** |
 
-**The 0.5% threshold is a modelling convention, not an economic constant.** Nothing
-in finance fixes it there. It is used because at that debt weight the debt
-contribution to WACC is smaller than the precision of the beta estimate, so a
-refusal would imply a false precision about the inputs that *are* measurable. A
-different analyst could defend 0.2% or 2%. It is configurable via
-`resolve_wacc(materiality_threshold=...)`.
+Two independent judgements are reported, and they must not be confused:
+
+| Field | Question | Value here |
+|---|---|---|
+| `wacc_status` | was every input measured? | **`estimated`** |
+| `assumption_materiality.level` | how much does the approximation matter? | **`low`** |
+
+**`low` materiality is not a measurement.** It says the approximation does not
+change the answer materially. It does **not** say the cost of debt was observed —
+it was not — and it does not upgrade the calculation to `calculated`. The tool
+carries this as a mandatory note beside the grade:
+
+> "Low materiality means the approximation does not materially change WACC or the
+> valuation. It does NOT mean the input was measured: the cost of debt remains
+> unobservable, WACC remains an estimate, and the calculation status stays
+> 'estimated'."
+
+The grade rests on WACC alone here, because the DCF did not pass its other
+validity gates (§4.3), so `value_assessed` is `false`. The tool says so in `basis`:
+*"WACC moves 3.12bp across plausible borrowing costs, within the 10bp low bound;
+valuation not assessed."* A valuation spread is deliberately not reported, since a
+range across an invalid valuation would measure nothing.
+
+**The 0.5% debt threshold and the 10bp materiality bound are modelling
+conventions, not economic constants.** Nothing in finance fixes them there. The
+debt threshold is used because at that weight the debt contribution to WACC is
+smaller than the precision of the beta estimate, so a refusal would imply a false
+precision about the inputs that *are* measurable. A different analyst could defend
+0.2% or 2%. Both are configurable.
 
 ### 4.2 Does the approximation change the answer? No.
 
@@ -292,8 +315,10 @@ credible management guidance. On the operating evidence, the story is real.
 
 **It cannot be valued from the public filings, and this report does not value it.**
 The WACC is usable — `estimated` at 13.79% via a disclosed immaterial-debt
-approximation that moves it by only 3.12bp — but the free cash flow base is not:
-−₹9cr to ₹14cr across two filed years, a 916% spread. The DCF returns ₹71–₹294 per
+approximation graded `low` materiality, moving WACC by only 3.12bp — but the free
+cash flow base is not: −₹9cr to ₹14cr across two filed years, a 916% spread. Low
+materiality of the *discount-rate* assumption does not rescue the *cash-flow*
+assumption, and the report keeps the two separate. The DCF returns ₹71–₹294 per
 share depending only on the base year, and neither endpoint is a target price.
 
 The honest position is that the investment case rests on whether 25–35% revenue
@@ -339,6 +364,13 @@ conclusion a discounted cash flow can deliver.
    because an approximated cost of debt is not a measured one.
 5. **DCF framing**: previously presented a per-share figure as a valuation;
    corrected to present the range as evidence the DCF is unusable.
+6. **Materiality separated from validity**: the report now reports
+   `assumption_materiality: low` beside `wacc_status: estimated` rather than
+   treating a small effect as a measurement. Low materiality is disclosed as "the
+   approximation does not change the answer much", never as "the input was
+   observed". The valuation spread is unassessed because the DCF fails its base-year
+   gate, and the report says that rather than quoting a spread across a number that
+   is not a valuation.
 
 **Known gaps in this report**
 

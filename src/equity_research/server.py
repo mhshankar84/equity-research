@@ -38,6 +38,7 @@ from equity_research.dcf import (
     DCFError,
     UnsupportedBusiness,
     check_business_type,
+    classify_wacc_materiality,
     resolve_wacc,
     wacc_sensitivity,
 )
@@ -318,6 +319,17 @@ def _cost_of_capital(ticker: str, exchange: str, basis: str = "consolidated") ->
         "wacc_assumption": wacc_resolution.assumption,
         "wacc_usable": wacc_resolution.is_usable,
         "debt_weight": wacc_resolution.debt_weight,
+        # Separate from the status above: how much the approximation matters. A
+        # "low" here does not upgrade "estimated" to "calculated".
+        "assumption_materiality": classify_wacc_materiality(
+            status=wacc_resolution.status,
+            sensitivity=wacc_sensitivity(
+                cost_of_equity=cost_of_equity,
+                equity_value=equity_value,
+                debt_value=debt_value,
+                tax_rate=tax.statutory,
+            ),
+        ).as_dict(),
         "cost_of_equity_is_not_wacc": (
             "cost of equity is not a substitute for WACC; a levered business is "
             "valued at the weighted average cost of capital"
@@ -473,6 +485,20 @@ def _dcf_without_wacc(
         "upside": None,
         "wacc": None,
         "wacc_status": "unavailable",
+        # Reported as undetermined, never low: a rate that does not exist cannot be
+        # made usable by showing a hypothetical one would have mattered little.
+        "assumption_materiality": {
+            "level": "undetermined",
+            "wacc_spread_bp": None,
+            "value_spread_pct": None,
+            "value_assessed": False,
+            "basis": "WACC is unavailable, so there is no rate whose sensitivity exists",
+            "note": (
+                "Materiality is not assessed for an unavailable WACC. A narrow spread "
+                "cannot make a rate that does not exist usable, and no scenario makes "
+                "this valuation valid."
+            ),
+        },
         "cost_of_equity": cost_of_equity,
         "debt_weight": debt_weight,
         # Why cost of equity is present but not used as the discount rate: for a
@@ -674,6 +700,53 @@ def _dcf(
         )
         warning = f"{warning}; {caveat}" if warning else caveat
 
+    # The WACC sensitivity is computed once: the table reported to the caller and
+    # the spread the materiality grade is derived from must not diverge.
+    materiality_sensitivity = wacc_sensitivity(
+        cost_of_equity=cost_of_equity,
+        equity_value=equity_value,
+        debt_value=debt_value,
+        tax_rate=tax.statutory,
+    )
+
+    # Per-share values at the ends of that WACC range, so the materiality grade can
+    # reflect the valuation and not only the rate. Computed only when the DCF is
+    # otherwise valid: with a base_year_note the per-share figure already depends on
+    # an arbitrary choice of starting year, and with no shares it does not exist.
+    materiality_values: tuple[float, float] | None = None
+    if base_year_note is None and info.get("sharesOutstanding") and len(materiality_sensitivity) >= 2:
+        wacc_rates = [row["wacc"] for row in materiality_sensitivity]
+        try:
+            low = discounted_cash_flow(
+                base_fcff=base_fcff,
+                wacc=max(wacc_rates),
+                terminal_growth=terminal_growth,
+                risk_free=assumptions.risk_free.clean,
+                years=years,
+                growth_rate=growth_rate,
+                net_debt=debt_value - (info.get("totalCash") or 0.0),
+                shares=info.get("sharesOutstanding"),
+                cyclical=check_business_type(info.get("sector"), info.get("industry")) is not None,
+            )
+            high = discounted_cash_flow(
+                base_fcff=base_fcff,
+                wacc=min(wacc_rates),
+                terminal_growth=terminal_growth,
+                risk_free=assumptions.risk_free.clean,
+                years=years,
+                growth_rate=growth_rate,
+                net_debt=debt_value - (info.get("totalCash") or 0.0),
+                shares=info.get("sharesOutstanding"),
+                cyclical=check_business_type(info.get("sector"), info.get("industry")) is not None,
+            )
+            if low.value_per_share is not None and high.value_per_share is not None:
+                materiality_values = (low.value_per_share, high.value_per_share)
+        except DCFError:
+            # A rate at the end of the range can violate the terminal-growth bound.
+            # Leave the valuation unassessed rather than reporting a spread built
+            # from a run that failed.
+            materiality_values = None
+
     price = info.get("currentPrice")
     # The market cap, in every unit a report might need. A report that says
     # "market cap 25,360cr" for a Rs 2,535 price on 1.00cr shares has divided
@@ -707,7 +780,8 @@ def _dcf(
         ),
         "wacc": result.wacc,
         # Whether that rate was measured end to end or carries a disclosed
-        # assumption. A reader must not have to guess which.
+        # assumption. A reader must not have to guess which. This is CALCULATION
+        # VALIDITY and is decided before anything below.
         "wacc_status": wacc_resolution.status,
         "wacc_note": wacc_resolution.reason,
         # The approximation named, when there is one. A report quoting an estimated
@@ -715,12 +789,22 @@ def _dcf(
         "wacc_assumption": wacc_resolution.assumption,
         # Does the approximated borrowing cost actually change the answer? Shown as
         # a table so the width is visible rather than asserted in prose.
-        "wacc_sensitivity": wacc_sensitivity(
-            cost_of_equity=cost_of_equity,
-            equity_value=equity_value,
-            debt_value=debt_value,
-            tax_rate=tax.statutory,
-        ),
+        "wacc_sensitivity": materiality_sensitivity,
+        # How much the approximation matters, which is a SEPARATE question from
+        # whether the rate was measured. "low" here never promotes "estimated" to
+        # "calculated": wacc_status above remains authoritative.
+        #
+        # The valuation spread is assessed only when this DCF is otherwise valid.
+        # A base_year_note means the per-share figure already depends on an
+        # arbitrary choice of starting year, so re-running it across a WACC range
+        # would measure the sensitivity of a number that is not a valuation.
+        "assumption_materiality": classify_wacc_materiality(
+            status=wacc_resolution.status,
+            sensitivity=materiality_sensitivity,
+            value_low=materiality_values[0] if materiality_values else None,
+            value_high=materiality_values[1] if materiality_values else None,
+            value_assessed=bool(materiality_values) and base_year_note is None,
+        ).as_dict(),
         "terminal_growth": result.terminal_growth,
         "terminal_share": result.terminal_share,
         # Every rupee amount carries its unit in the key. A bare "base_fcff":

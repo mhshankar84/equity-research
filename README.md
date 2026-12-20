@@ -352,14 +352,21 @@ Five tools:
 | `statements_for` | Twelve-month window and shares, from the exchange XBRL |
 
 **A DCF without a defensible WACC is not a valuation.** `dcf` reports
-`wacc_status` as `calculated`, `estimated` or `unavailable`. When the cost of debt
-cannot be measured and debt is more than 5% of capital, there is no discount rate,
-so `ok` is `false` and `value_per_share`, `upside` and the envelope are all `null`
-— the tool returns undiscounted cash-flow projections labelled illustrative
-instead of inventing a number. Between 0.5% and 5% debt the rate is carried at 0%
-and labelled `estimated`; below 0.5% the debt is rounding and needs no assumption.
-Cost of equity is never substituted for WACC: FCFF is discounted at WACC, and
-using Ke would overstate the value of a levered business.
+`wacc_status` as `calculated`, `estimated` or `unavailable`, and a *separate*
+`assumption_materiality` grading how much any approximation matters (`low`,
+`moderate`, `high`, `undetermined`). The two are independent: materiality says how
+much a guess moves the answer, never whether the input was measured, and a `low`
+grade never promotes `estimated` to `calculated`. An `unavailable` WACC is always
+`undetermined` materiality — no scenario makes a rate that does not exist usable.
+
+When the cost of debt cannot be measured and debt is more than 5% of capital, there
+is no discount rate, so `ok` is `false` and `value_per_share`, `upside` and the
+envelope are all `null` — the tool returns undiscounted cash-flow projections
+labelled illustrative instead of inventing a number. Between 0.5% and 5% debt the
+rate is carried at 0% and labelled `estimated`; below 0.5% it is still `estimated`
+via an immaterial-debt approximation, and the materiality grade shows the effect is
+a few basis points. Cost of equity is never substituted for WACC: FCFF is
+discounted at WACC, and using Ke would overstate the value of a levered business.
 
 **Consolidated is the default, standalone is available.** `cost_of_capital`, `dcf`
 and `statements_for` each take `basis="consolidated" | "standalone"`. A company
