@@ -219,7 +219,9 @@ def get_assumptions() -> dict[str, Any]:
 
 
 @mcp.tool()
-def cost_of_capital(ticker: str, exchange: str = "NSE") -> dict[str, Any]:
+def cost_of_capital(
+    ticker: str, exchange: str = "NSE", basis: str = "consolidated"
+) -> dict[str, Any]:
     """Cost of equity and WACC for an Indian company.
 
     Uses a weekly regression beta against the Nifty, the company's own effective
@@ -230,13 +232,20 @@ def cost_of_capital(ticker: str, exchange: str = "NSE") -> dict[str, Any]:
     Args:
         ticker: NSE symbol without an exchange suffix, e.g. ``LUPIN``
         exchange: ``NSE`` only; BSE is not implemented
+        basis: ``consolidated`` (default, the group accounts) or ``standalone``.
+            A company with no subsidiaries files standalone only - every one of
+            MACPOWER's seven NSE filings says ``Standalone`` - and asking for
+            consolidated refuses with "no consolidated XBRL" even though the data
+            exists. Pass ``standalone`` for those; the payload says which basis it
+            used, because standalone excludes subsidiaries and joint ventures.
     """
     with _quiet():
         try:
-            return _cost_of_capital(ticker, exchange)
+            return _cost_of_capital(ticker, exchange, basis)
         except (AssumptionsMissing, ValuationUnavailable, FinancialsUnavailable) as exc:
-            # A symbol with no consolidated filing is an answer, not a fault; the
-            # commonest cause is a name like "elecon engg" rather than "ELECON".
+            # A symbol with no filing on this basis is an answer, not a fault; the
+            # commonest causes are a company name where a ticker was expected, or
+            # a standalone-only filer asked for consolidated accounts.
             return _refuse("cost_of_capital", exc, expected=True)
         except Exception as exc:  # noqa: BLE001 - a tool must not crash the stream
             # An unknown ticker, a network fault, a malformed filing: the caller
@@ -245,7 +254,7 @@ def cost_of_capital(ticker: str, exchange: str = "NSE") -> dict[str, Any]:
             return _refuse("cost_of_capital", exc)
 
 
-def _cost_of_capital(ticker: str, exchange: str) -> dict[str, Any]:
+def _cost_of_capital(ticker: str, exchange: str, basis: str = "consolidated") -> dict[str, Any]:
     import yfinance as yf
     from concall_intel.ingestion.financials import fetch_xbrl_periods
 
@@ -255,7 +264,7 @@ def _cost_of_capital(ticker: str, exchange: str) -> dict[str, Any]:
 
     assumptions = load_assumptions()
     symbol = yahoo_symbol(ticker, exchange=exchange)
-    periods = fetch_xbrl_periods(ticker.upper(), limit=8)
+    periods = fetch_xbrl_periods(ticker.upper(), limit=8, basis=basis)
 
     stock, index = fetch_prices(symbol, frequency="W", years=5)
     beta = regression_beta(stock, index, frequency="W", benchmark="^NSEI")
@@ -289,6 +298,10 @@ def _cost_of_capital(ticker: str, exchange: str) -> dict[str, Any]:
         "ok": True,
         "ticker": ticker.upper(),
         "symbol": symbol,
+        # Which accounts these figures came from. A standalone number excludes
+        # subsidiaries and joint ventures, so a reader comparing it with a group
+        # consolidated figure would be comparing two different things.
+        "basis": basis,
         "cost_of_equity": cost_of_equity,
         "wacc": capital,
         "beta": {
@@ -332,6 +345,7 @@ def dcf(
     years: int = 10,
     exchange: str = "NSE",
     base: str = "latest",
+    basis: str = "consolidated",
 ) -> dict[str, Any]:
     """Discounted cash flow on free cash flow to the firm.
 
@@ -359,10 +373,18 @@ def dcf(
         base: ``latest`` (grow the most recent filed full year; the default and
             unchanged behaviour) or ``average`` (grow the mean of the filed full
             years, the standard mid-cycle normalisation)
+        basis: ``consolidated`` (default) or ``standalone``. Use ``standalone`` for
+            a company that files no consolidated accounts - APSEZ-scale groups
+            aside, many small caps file standalone only - otherwise the tool
+            refuses with "no consolidated XBRL" while the data exists. Standalone
+            excludes subsidiaries and joint ventures, so the resulting value is of
+            the standalone entity only.
     """
     with _quiet():
         try:
-            return _dcf(ticker, growth_rate, terminal_growth, years, exchange, base)
+            return _dcf(
+                ticker, growth_rate, terminal_growth, years, exchange, base, basis
+            )
         except (AssumptionsMissing, DCFError, UnsupportedBusiness,
                 ValuationUnavailable, FinancialsUnavailable) as exc:
             return _refuse("dcf", exc, expected=True)
@@ -377,6 +399,7 @@ def _dcf(
     years: int,
     exchange: str,
     base: str = "latest",
+    basis: str = "consolidated",
 ) -> dict[str, Any]:
     import yfinance as yf
     from concall_intel.ingestion.financials import fetch_xbrl_periods
@@ -403,7 +426,7 @@ def _dcf(
     check_business_type(info.get("sector"), info.get("industry"))
 
     assumptions = load_assumptions()
-    periods = fetch_xbrl_periods(ticker.upper(), limit=8)
+    periods = fetch_xbrl_periods(ticker.upper(), limit=8, basis=basis)
 
     cfo = twelve_months(periods, "cfo")
     capex = twelve_months(periods, "capex")
@@ -512,6 +535,9 @@ def _dcf(
     return {
         "ok": True,
         "ticker": ticker.upper(),
+        # Which accounts were valued. Standalone excludes subsidiaries, so this is
+        # the value of the standalone entity, not the group.
+        "basis": basis,
         "equity_value": result.equity_value,
         "value_per_share": result.value_per_share,
         "market_price": price,
@@ -743,7 +769,9 @@ def _peer_comparison(ticker: str, peers: list[str], exchange: str) -> dict[str, 
 
 
 @mcp.tool()
-def statements_for(ticker: str, exchange: str = "NSE") -> dict[str, Any]:
+def statements_for(
+    ticker: str, exchange: str = "NSE", basis: str = "consolidated"
+) -> dict[str, Any]:
     """Twelve-month statements and shares outstanding, from the exchange's XBRL.
 
     Cash flow is reported semi-annually in Indian filings even when the P&L is
@@ -753,23 +781,25 @@ def statements_for(ticker: str, exchange: str = "NSE") -> dict[str, Any]:
     Args:
         ticker: NSE symbol, e.g. ``LUPIN``
         exchange: ``NSE`` only
+        basis: ``consolidated`` (default) or ``standalone``, for a company that
+            files no group accounts. The payload echoes the basis used.
     """
     with _quiet():
         try:
-            return _statements_for(ticker, exchange)
+            return _statements_for(ticker, exchange, basis)
         except FinancialsUnavailable as exc:
             return _refuse("statements_for", exc, expected=True)
         except Exception as exc:  # noqa: BLE001 - a tool must not crash the stream
             return _refuse("statements_for", exc)
 
 
-def _statements_for(ticker: str, exchange: str) -> dict[str, Any]:
+def _statements_for(ticker: str, exchange: str, basis: str = "consolidated") -> dict[str, Any]:
     from concall_intel.ingestion.financials import fetch_xbrl_periods
 
     from equity_research.dcf import twelve_months
     from equity_research.india import yahoo_symbol
 
-    periods = fetch_xbrl_periods(ticker.upper(), limit=8)
+    periods = fetch_xbrl_periods(ticker.upper(), limit=8, basis=basis)
     latest = max(
         (p for p in periods if p.total_assets is not None),
         key=lambda p: p.period_end,
@@ -782,6 +812,7 @@ def _statements_for(ticker: str, exchange: str) -> dict[str, Any]:
         "ok": True,
         "ticker": ticker.upper(),
         "symbol": yahoo_symbol(ticker, exchange=exchange),
+        "basis": basis,
         "periods": [
             {
                 "period_end": p.period_end.isoformat(),

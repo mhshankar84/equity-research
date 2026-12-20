@@ -869,3 +869,83 @@ def test_unpriced_items_are_reported_rather_than_silent():
 
 def test_a_fully_populated_bridge_has_nothing_to_flag():
     assert ZOMATO.unpriced_notes() == ()
+
+
+# -- standalone filers are not "no data" -----------------------------------
+#
+# The engine defaulted every XBRL read to consolidated. A company with no
+# subsidiaries files standalone only - all seven of MACPOWER's NSE filings say
+# "Standalone" - so every valuation tool refused with "No consolidated XBRL"
+# while the filings sat one parameter away. That reads as missing data and is
+# actually the wrong stream.
+
+def test_every_xbrl_reading_tool_accepts_a_basis():
+    """The parameter must exist on all three, or the gap just moves."""
+    import inspect
+
+    from equity_research import server
+
+    for fn in (server.cost_of_capital, server.dcf, server.statements_for):
+        params = inspect.signature(fn).parameters
+        assert "basis" in params, f"{fn.__name__} cannot request standalone accounts"
+        assert params["basis"].default == "consolidated", (
+            "the default must stay consolidated so no existing caller changes"
+        )
+
+
+def test_each_tool_passes_the_basis_through_to_the_fetcher():
+    """A parameter that is accepted and ignored is worse than none."""
+    import inspect
+
+    from equity_research import server
+
+    for fn in (server._cost_of_capital, server._dcf, server._statements_for):
+        source = inspect.getsource(fn)
+        assert "basis=basis" in source, (
+            f"{fn.__name__} accepts a basis but does not pass it to fetch_xbrl_periods"
+        )
+
+
+def test_each_payload_states_which_basis_it_used():
+    """A standalone number excludes subsidiaries; the reader must be told."""
+    import inspect
+
+    from equity_research import server
+
+    for fn in (server._cost_of_capital, server._dcf, server._statements_for):
+        assert '"basis": basis' in inspect.getsource(fn), (
+            f"{fn.__name__} does not echo the basis it used"
+        )
+
+
+def test_the_standalone_basis_reaches_the_fetcher_unmodified(monkeypatch):
+    """Behavioural: the string the caller passes is the string NSE is asked for."""
+    import sys
+    import types
+
+    from equity_research import server
+
+    seen: list[str] = []
+
+    def fake_fetch(ticker, *, limit=8, basis="consolidated", **kwargs):
+        seen.append(basis)
+        raise server.FinancialsUnavailable(f"stub for {basis}")
+
+    # Inject a stub module so the lazy import inside the tool resolves to it.
+    mod = types.ModuleType("concall_intel.ingestion.financials")
+    mod.fetch_xbrl_periods = fake_fetch
+    mod.FinancialsUnavailable = server.FinancialsUnavailable
+    pkg = types.ModuleType("concall_intel.ingestion")
+    pkg.financials = mod
+    root = types.ModuleType("concall_intel")
+    root.ingestion = pkg
+    for name, m in (
+        ("concall_intel", root),
+        ("concall_intel.ingestion", pkg),
+        ("concall_intel.ingestion.financials", mod),
+    ):
+        monkeypatch.setitem(sys.modules, name, m)
+
+    server.statements_for("TEST", "NSE", "standalone")
+    assert seen == ["standalone"], f"fetcher was asked for {seen}, not standalone"
+

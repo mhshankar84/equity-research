@@ -351,6 +351,15 @@ Five tools:
 | `peer_comparison` | Multiples vs peer median, per-peer values, `as_of`, `earnings_direction`, `outside_peer_range` flag |
 | `statements_for` | Twelve-month window and shares, from the exchange XBRL |
 
+**Consolidated is the default, standalone is available.** `cost_of_capital`, `dcf`
+and `statements_for` each take `basis="consolidated" | "standalone"`. A company
+with no subsidiaries files standalone only — all seven of MACPOWER's NSE filings
+say `Standalone` — so asking for consolidated refuses with *"No consolidated XBRL
+financial filings"* while the data sits one parameter away. That refusal reads as
+missing data and is actually the wrong stream. Every payload echoes the `basis` it
+used, because a standalone number excludes subsidiaries and joint ventures and is
+not comparable with a group figure.
+
 **A volatile base year becomes an envelope, not a target price.** `dcf` grows one
 FCFF for ten years and capitalises it forever, so the choice of base year decides
 most of the answer. When the filed full years disagree by more than half their
