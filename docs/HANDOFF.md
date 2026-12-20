@@ -529,10 +529,10 @@ because none exists yet (Phase D).
    - **Normalise the DCF base year** (multi-year average FCFF, growth from
      reinvestment rate × ROIC) so LUPIN stops landing above market at every
      assumption.
-   - **Wire the server into OpenWork**: `mcp.servers.<name>`, `type: "local"`, in
-     `<workspace>/.opencode/opencode.jsonc`. **Not** `.opencode/openwork.json` — that is
-     the app's internal bookkeeping and opencode never reads it, so it fails silently.
-     Absolute paths; restart afterwards.
+   - **Wire the server into OpenWork**: `mcp.<name>`, `type: "local"`, a flat map in
+     `<project>/.opencode/opencode.jsonc` or the global `~/.config/opencode/opencode.jsonc`.
+     **No `servers` wrapper** — with one, OpenWork registers a single server named
+     `servers` and the real name never appears in the catalog. Absolute paths; restart.
 
 ## 11. Commits, for orientation
 

@@ -254,8 +254,8 @@ equity-mcp                      # stdio, what a desktop client spawns
 equity-mcp --transport http --port 8080
 ```
 
-Register under `mcp.servers.<name>` with `"type": "local"`. Put it in the **global**
-config so every workspace sees it:
+Register under `mcp.<name>` with `"type": "local"` — a **flat** map, no `servers`
+wrapper. Put it in the **global** config so every workspace sees it:
 
 ```
 ~/.config/opencode/opencode.jsonc
@@ -271,26 +271,31 @@ workspace, which is the usual reason a server "disappears".
 {
   "$schema": "https://opencode.ai/config.json",
   "mcp": {
-    "servers": {
-      "equity-research": {
-        "type": "local",
-        "command": ["/Users/you/github/equity-research/.venv/bin/equity-mcp"],
-        "cwd": "/Users/you/github/equity-research"
-      }
+    "equity-research": {
+      "type": "local",
+      "command": ["/Users/you/github/equity-research/.venv/bin/equity-mcp"],
+      "cwd": "/Users/you/github/equity-research"
     }
   }
 }
 ```
 
-**Not `.opencode/openwork.json`.** That file is the desktop app's internal
-bookkeeping, not an opencode config; opencode never reads it, so a server written
-there fails silently. The files opencode reads, lowest precedence first:
+**The shape matters and the failure is silent.** OpenWork reads `config.mcp` and
+takes each key whose value is an object as a server. A `"mcp": {"servers": {...}}`
+wrapper — which the opencode V2 documentation shows — makes it register one server
+literally named `servers`, and the real names never appear. The symptom is a
+server missing from the catalog with no error anywhere.
+
+The files read, lowest precedence first:
 
 ```
 ~/.config/opencode/opencode.json(c)          global
 <project>/opencode.json(c)                    project root
 <project>/.opencode/opencode.json(c)          project, highest precedence
 ```
+
+**Not `.opencode/openwork.json`.** That file is the desktop app's internal state,
+not an opencode config; opencode never reads it.
 
 Skills are separate: global skills go in `~/.config/opencode/skills/<id>/SKILL.md`,
 project skills in `<project>/.opencode/skills/<id>/SKILL.md`.
