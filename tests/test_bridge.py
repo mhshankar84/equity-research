@@ -515,6 +515,118 @@ def test_the_dcf_payload_names_its_units():
     assert '\n        "window":' not in source
     assert '\n        "fcff_history":' not in source
 
+
+# -- the window FCFF is not the base FCFF ----------------------------------
+
+def test_the_window_fcff_is_reported_in_crore():
+    """ELECON prints 1,947cr beside a 195cr base; the reader needs both."""
+    import inspect
+
+    from equity_research import server
+
+    source = inspect.getsource(server._dcf)
+    assert '"window_fcff_cr"' in source
+    # The hand-built window dict must carry the derived FCFF too, not only the
+    # two inputs, so a reader can see where the crore figure came from.
+    assert '"fcff": cfo.value - capex.value' in source
+
+
+def test_the_span_note_explains_why_the_window_and_base_differ():
+    """A 10x gap between two rupee figures reads as a unit error.
+
+    Both are correct and measure different spans: the window sums half-years to
+    reach twelve months, while the history admits filed full years only. Without
+    the note the only visible explanation is a scaling mistake.
+    """
+    import inspect
+
+    from equity_research import server
+
+    source = inspect.getsource(server._dcf)
+    assert '"span_note"' in source
+    assert "not comparable" in source
+    assert "full-year" in source
+
+
+def test_the_window_fcff_is_checked_against_its_crore_rendering():
+    """A derived figure is as capable of drifting as a fetched one."""
+    import inspect
+
+    from equity_research import server
+
+    source = inspect.getsource(server._dcf)
+    assert '"window_fcff": (cfo.value - capex.value' in source
+
+
+# -- a caught exception leaves a traceback in the log ----------------------
+
+def test_a_tool_refusal_is_logged_with_its_type_and_message(caplog):
+    """The payload keeps only the message, so the log is the only record."""
+    import logging
+
+    from equity_research import server
+
+    with caplog.at_level(logging.INFO, logger="equity_research"):
+        payload = server._refuse("cost_of_capital", ValueError("bad ticker"))
+
+    assert payload["ok"] is False
+    assert "ValueError" in payload["reason"]
+    assert any("cost_of_capital" in r.getMessage() and "bad ticker" in r.getMessage()
+               for r in caplog.records)
+
+
+def test_an_expected_refusal_logs_without_a_traceback(caplog):
+    """No XBRL filed is an answer, and a traceback would imply a defect."""
+    import logging
+
+    from equity_research import server
+
+    with caplog.at_level(logging.INFO, logger="equity_research"):
+        server._refuse("dcf", ValueError("no filings"), expected=True)
+
+    record = next(r for r in caplog.records if "no filings" in r.getMessage())
+    assert record.levelno == logging.INFO
+    assert record.exc_info is None
+
+
+def test_an_unexpected_exception_logs_at_error_with_the_traceback(caplog):
+    """*Which* line raised it is the whole question a reason string cannot answer."""
+    import logging
+
+    from equity_research import server
+
+    try:
+        raise ConnectionError("proxy refused")
+    except ConnectionError as exc:
+        with caplog.at_level(logging.ERROR, logger="equity_research"):
+            server._refuse("cost_of_capital", exc)
+
+    record = next(r for r in caplog.records if "proxy refused" in r.getMessage())
+    assert record.levelno == logging.ERROR
+    assert record.exc_info is not None
+    assert record.exc_info[0] is ConnectionError
+
+
+def test_every_tool_wrapper_routes_its_exceptions_through_the_logger():
+    """A bare ``return {"ok": False, ...}`` drops the traceback with the exception.
+
+    The wrapper is the only place that sees the exception, so a wrapper returning
+    a hand-built payload loses the line number. ``_refuse`` is the single path.
+    """
+    import inspect
+    import re
+
+    from equity_research import server
+
+    for tool in ("get_assumptions", "cost_of_capital", "dcf",
+                 "peer_comparison", "statements_for"):
+        source = inspect.getsource(getattr(server, tool))
+        assert "_refuse(" in source, f"{tool} does not log its refusals"
+        assert not re.search(r'return \{"ok": False', source), (
+            f"{tool} builds a failure payload without logging it"
+        )
+
+
 def test_unpriced_items_are_reported_rather_than_silent():
     """A zero options value must not read as 'this company has no options'."""
     notes = " ".join(EquityBridge().unpriced_notes())

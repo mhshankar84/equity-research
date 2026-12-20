@@ -26,6 +26,7 @@ CLI. A tool that quietly ran a subprocess would be unusable in a sandbox.
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from contextlib import contextmanager
 from typing import Any
@@ -35,6 +36,15 @@ from mcp.server.mcpserver import MCPServer
 from equity_research.assumptions import AssumptionsMissing, load_assumptions
 from equity_research.dcf import DCFError, UnsupportedBusiness, check_business_type
 from equity_research.valuation import ValuationUnavailable
+
+#: Raised when the exchange has no consolidated filing for a symbol - an answer
+#: rather than a fault, and the usual result of passing a company name where a
+#: ticker was expected.
+try:
+    from concall_intel.ingestion.financials import FinancialsUnavailable
+except ImportError:  # pragma: no cover - the dependency is mandatory in practice
+    class FinancialsUnavailable(RuntimeError):
+        """Placeholder so the tool wrappers import without concall_intel."""
 
 mcp = MCPServer(
     name="equity-research",
@@ -56,6 +66,53 @@ def _log(message: str) -> None:
     print(message, file=sys.stderr, flush=True)
 
 
+#: Tools catch broadly, because a raised exception would kill the stdio stream and
+#: take the session with it. The cost of that breadth is that the traceback is lost
+#: the moment the reason string is returned - "InvalidURL" with no line number sent
+#: a debugging session through the proxy, the environment and the symbol resolver
+#: before the real call site turned up. Every caught exception is logged in full
+#: here instead, so the payload can stay terse and the detail survives.
+_logger = logging.getLogger("equity_research")
+
+
+def _configure_logging() -> None:
+    """Set this module's level and let records propagate to the host's handler.
+
+    The MCP runtime already installs a stderr handler on the root logger (a
+    RichHandler, via ``mcp.server.mcpserver.utilities.logging``). Adding a second
+    handler here prints every line twice, once in each format. So this only sets
+    the level: stderr routing, formatting and redirection stay with the host,
+    which is also what lets a test's ``caplog`` or an embedder's own handler see
+    these records.
+
+    ``EQUITY_LOG_LEVEL`` raises the level when a session needs the noise back.
+    stderr is the only safe destination because stdout carries MCP frames.
+    """
+    _logger.setLevel(os.environ.get("EQUITY_LOG_LEVEL", "INFO").upper())
+    _logger.propagate = True
+
+
+
+def _refuse(tool: str, exc: Exception, *, expected: bool = False) -> dict[str, Any]:
+    """Log a caught exception and build the ``ok: False`` payload.
+
+    ``expected`` marks the refusals the domain raises on purpose - no XBRL filed, a
+    bank asked for an FCFF, a missing assumption. They are a normal answer, so they
+    log at ``INFO`` without a traceback. Anything else is a defect and logs at
+    ``ERROR`` with the traceback attached, because the payload returned to the
+    caller carries only the message.
+    """
+    _configure_logging()
+    if expected:
+        _logger.info("%s refused: %s: %s", tool, type(exc).__name__, exc)
+    else:
+        _logger.error(
+            "%s failed: %s: %s", tool, type(exc).__name__, exc, exc_info=exc
+        )
+    return {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
+
+
+
 @contextmanager
 def _quiet():
     """Silence libraries that write to stdout, which would corrupt the stream.
@@ -63,15 +120,26 @@ def _quiet():
     yfinance and FinanceToolkit both log progress freely. Under stdio any of that
     reaching stdout breaks the protocol, so it is redirected for the duration of a
     tool call.
+
+    Only *other* loggers are muted. ``logging.disable`` is process-wide and would
+    swallow this module's own records too, including the refusal logged by
+    :func:`_refuse` while inside the block - which is exactly when it is needed.
     """
     saved = sys.stdout
     sys.stdout = sys.stderr
-    logging.disable(logging.WARNING)
+    noisy = [
+        name for name in logging.root.manager.loggerDict
+        if not name.startswith("equity_research")
+    ]
+    previous = {name: logging.getLogger(name).level for name in noisy}
+    for name in noisy:
+        logging.getLogger(name).setLevel(logging.ERROR)
     try:
         yield
     finally:
         sys.stdout = saved
-        logging.disable(logging.NOTSET)
+        for name, level in previous.items():
+            logging.getLogger(name).setLevel(level)
 
 
 def _assumption_payload() -> dict[str, Any]:
@@ -114,7 +182,7 @@ def get_assumptions() -> dict[str, Any]:
         try:
             return _assumption_payload()
         except AssumptionsMissing as exc:
-            return {"ok": False, "reason": str(exc)}
+            return _refuse("get_assumptions", exc, expected=True)
 
 
 @mcp.tool()
@@ -133,12 +201,15 @@ def cost_of_capital(ticker: str, exchange: str = "NSE") -> dict[str, Any]:
     with _quiet():
         try:
             return _cost_of_capital(ticker, exchange)
-        except (AssumptionsMissing, ValuationUnavailable) as exc:
-            return {"ok": False, "reason": str(exc)}
+        except (AssumptionsMissing, ValuationUnavailable, FinancialsUnavailable) as exc:
+            # A symbol with no consolidated filing is an answer, not a fault; the
+            # commonest cause is a name like "elecon engg" rather than "ELECON".
+            return _refuse("cost_of_capital", exc, expected=True)
         except Exception as exc:  # noqa: BLE001 - a tool must not crash the stream
             # An unknown ticker, a network fault, a malformed filing: the caller
-            # gets a reason rather than a broken transport.
-            return {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
+            # gets a reason rather than a broken transport, and the traceback goes
+            # to the log rather than being dropped with the exception.
+            return _refuse("cost_of_capital", exc)
 
 
 def _cost_of_capital(ticker: str, exchange: str) -> dict[str, Any]:
@@ -249,10 +320,10 @@ def dcf(
         try:
             return _dcf(ticker, growth_rate, terminal_growth, years, exchange)
         except (AssumptionsMissing, DCFError, UnsupportedBusiness,
-                ValuationUnavailable) as exc:
-            return {"ok": False, "reason": str(exc)}
+                ValuationUnavailable, FinancialsUnavailable) as exc:
+            return _refuse("dcf", exc, expected=True)
         except Exception as exc:  # noqa: BLE001 - a tool must not crash the stream
-            return {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
+            return _refuse("dcf", exc)
 
 
 def _dcf(
@@ -387,7 +458,23 @@ def _dcf(
             "cfo": cfo.value,
             "capex": capex.value,
             "months": cfo.months,
+            "fcff": cfo.value - capex.value,
         },
+        # The window FCFF and the base FCFF answer different questions, and a
+        # report that quotes one beside the other invites the reader to see a
+        # unit error where there is only a span difference. ELECON prints
+        # 1,947cr (window) next to 195cr (base) and 366cr (prior year); the
+        # 1,947cr came from summing a half-year to reach twelve months, while
+        # the history admits filed full years only. Both are correct rupees and
+        # only one is the number the model grew.
+        "window_fcff_cr": crore(cfo.value - capex.value),
+        "span_note": (
+            f"window FCFF {crore(cfo.value - capex.value)} is built from "
+            f"{cfo.months} months of flows (cfo {crore(cfo.value)} less capex "
+            f"{crore(capex.value)}) and is not comparable to the base year; the "
+            f"fcff_history admits filed full-year periods only, and the model "
+            f"grows base_fcff_cr {crore(result.base_fcff)}"
+        ),
         "warning": result.warning,
         "unit_checks": unit_sanity(
             ttm_revenue, cfo.value, shares=info.get("sharesOutstanding")
@@ -401,6 +488,7 @@ def _dcf(
         + rupee_crore_agrees(
             {
                 "base_fcff": (base_fcff, crore(base_fcff)),
+                "window_fcff": (cfo.value - capex.value, crore(cfo.value - capex.value)),
                 **{
                     f"fcff_history[{i}]": (v, c)
                     for i, (v, c) in enumerate(
@@ -442,7 +530,7 @@ def peer_comparison(ticker: str, peers: list[str], exchange: str = "NSE") -> dic
         try:
             return _peer_comparison(ticker, peers, exchange)
         except Exception as exc:  # noqa: BLE001 - a tool must not crash the stream
-            return {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
+            return _refuse("peer_comparison", exc)
 
 
 def _peer_comparison(ticker: str, peers: list[str], exchange: str) -> dict[str, Any]:
@@ -499,8 +587,10 @@ def statements_for(ticker: str, exchange: str = "NSE") -> dict[str, Any]:
     with _quiet():
         try:
             return _statements_for(ticker, exchange)
+        except FinancialsUnavailable as exc:
+            return _refuse("statements_for", exc, expected=True)
         except Exception as exc:  # noqa: BLE001 - a tool must not crash the stream
-            return {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
+            return _refuse("statements_for", exc)
 
 
 def _statements_for(ticker: str, exchange: str) -> dict[str, Any]:
@@ -566,6 +656,8 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8080, help="Port for --transport http")
     parser.add_argument("--host", default="0.0.0.0", help="Bind address for --transport http")
     args = parser.parse_args()
+
+    _configure_logging()
 
     if args.transport == "stdio":
         if args.port != 8080:

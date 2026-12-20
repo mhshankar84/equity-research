@@ -303,6 +303,25 @@ project skills in `<project>/.opencode/skills/<id>/SKILL.md`.
 Restart OpenWork afterwards. Confirm with `pgrep -fl equity-mcp` rather than
 trusting the UI.
 
+### Reading the log
+
+Every tool failure is logged to **stderr** — the only safe channel, because stdout
+carries MCP frames. Expected refusals (no XBRL filed, a bank asked for an FCFF) log
+one `INFO` line naming the tool and the exception type. Anything unexpected logs
+`ERROR` with the full traceback.
+
+This matters because the `ok: false` payload a caller receives carries **only the
+message**. `{"reason": "InvalidURL"}` with no line number is indistinguishable from
+a malformed ticker, a proxy fault or a library bug, and sent one debugging session
+through all three before the real call site surfaced.
+
+```bash
+EQUITY_LOG_LEVEL=DEBUG ./equity-mcp     # more detail than INFO
+```
+
+When a tool returns `ok: false` and the reason is not self-explanatory, the
+traceback is in the log rather than lost with the exception.
+
 Five tools:
 
 | Tool | Returns |
