@@ -232,6 +232,77 @@ def test_material_debt_with_no_measurable_cost_is_still_refused():
     assert debt / (equity + debt) > MATERIAL_DEBT_WEIGHT
 
 
+# -- base-year volatility --------------------------------------------------
+
+def test_a_swinging_base_year_is_flagged():
+    """SSWL: FY25 3,043cr, FY26 1,388cr - the answer depends on the year picked."""
+    from equity_research.dcf import base_year_check
+
+    note = base_year_check(1_388.0, [3_043.0, 1_388.0])
+    assert note is not None
+    assert "depends on which year" in note
+
+
+def test_a_stable_history_is_not_flagged():
+    """NALCO repeats closely year to year; a warning here would be noise."""
+    from equity_research.dcf import base_year_check
+
+    assert base_year_check(4_403.0, [4_631.0, 4_403.0]) is None
+
+
+def test_a_base_near_the_mean_does_not_hide_a_wide_range():
+    """The base is 91% of the mean but the years span 75% around it."""
+    from equity_research.dcf import base_year_check
+
+    assert base_year_check(1_388.0, [3_043.0, 1_388.0]) is not None
+
+
+def test_too_short_a_history_says_nothing():
+    from equity_research.dcf import base_year_check
+
+    assert base_year_check(1_388.0, [1_388.0]) is None
+    assert base_year_check(1_388.0, []) is None
+
+
+# -- cost of debt ----------------------------------------------------------
+
+def _fake_cost(rate: float, interest: float, avg_debt: float):
+    from datetime import date
+
+    from equity_research.capital import CostOfDebt
+
+    return CostOfDebt(
+        rate=rate, interest_ttm=interest, average_debt=avg_debt,
+        opening_date=date(2025, 9, 30), closing_date=date(2026, 9, 30),
+    )
+
+
+def test_implausible_cost_of_debt_is_explained_not_just_reported():
+    """SSWL's 14.3% is finance cost on facilities the borrowings line omits."""
+    from equity_research.capital import debt_rate_note
+
+    note = debt_rate_note(_fake_cost(0.1432, 1_299_405_000, 9_071_183_500), [])
+    assert note is not None
+    assert "bill discounting" in note
+    # 1,299,405,000 / 0.09 = 14,437,833,333 - the facilities a 9% rate implies.
+    assert "14437833333" in note.replace(",", "")
+
+
+def test_a_plausible_cost_of_debt_says_nothing():
+    from equity_research.capital import debt_rate_note
+
+    assert debt_rate_note(_fake_cost(0.088, 800_000_000, 9_000_000_000), []) is None
+
+
+def test_the_note_does_not_substitute_a_rate():
+    """It must not quietly pick 9%: the caller has to decide."""
+    from equity_research.capital import debt_rate_note
+
+    note = debt_rate_note(_fake_cost(0.1432, 1_299_405_000, 9_071_183_500), [])
+    assert note is not None
+    assert "Override with" in note
+
+
 def test_the_dcf_uses_the_bridge_when_given_one():
     """Options must reduce the per-share figure, not be silently ignored."""
     from equity_research.bridge import EquityBridge

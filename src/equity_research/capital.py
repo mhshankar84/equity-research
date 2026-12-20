@@ -186,6 +186,49 @@ def cost_of_debt(periods: list[FinancialPeriod]) -> CostOfDebt | None:
     )
 
 
+#: Above this, a cost of debt is more likely a denominator problem than a real
+#: borrowing rate: on 21 Dec 2026 the Indian 10-year G-Sec is ~7%, so a mid-cap
+#: manufacturer paying several hundred basis points over that is unusual. It is
+#: not impossible - a distressed borrower or a heavy bill-discounting book can
+#: get there - so this warns rather than refuses.
+IMPLAUSIBLE_DEBT_RATE = 0.12
+
+
+def debt_rate_note(cost: CostOfDebt, periods: list[FinancialPeriod]) -> str | None:
+    """Explain a cost of debt too high to be the rate on the borrowings shown.
+
+    The rate divides trailing finance cost by the average of two balance-sheet
+    dates. When the interest is consistent but the rate is not plausible, the
+    denominator is the suspect: Indian filings separate ``borrowings_current``
+    and ``borrowings_noncurrent`` from bill discounting, working-capital demand
+    loans and acceptances, and companies finance a lot of inventory through the
+    latter. Those flows pay interest that lands in finance cost without appearing
+    in either borrowings line.
+
+    SSWL shows this plainly. Its finance cost is about Rs 32cr every quarter -
+    Rs 127cr a year - against roughly Rs 870cr of reported borrowings, which
+    arithmetically is 14.6%. At a market 9% the same interest implies Rs 1,410cr
+    of facilities. The gap is off-balance-sheet working-capital finance, not a
+    punitive borrowing rate.
+
+    The note deliberately does not substitute a rate. Guessing which figures are
+    real is worse than flagging the one that is not, because the resulting WACC
+    would silently move a DCF by more than a percentage point.
+    """
+    if cost.rate <= IMPLAUSIBLE_DEBT_RATE:
+        return None
+
+    implied_at_9 = cost.interest_ttm / 0.09
+    return (
+        f"cost of debt is {cost.rate:.1%}: finance cost {cost.interest_ttm:,.0f} "
+        f"against average borrowings of {cost.average_debt:,.0f}. At a market 9% "
+        f"that interest implies roughly {implied_at_9:,.0f} of facilities, so the "
+        "excess is probably bill discounting or working-capital lines that pay "
+        "interest without sitting in the borrowings lines. Override with "
+        "Rf + credit spread to see how much of the DCF this drives"
+    )
+
+
 def tax_profile(
     periods: list[FinancialPeriod],
     *,

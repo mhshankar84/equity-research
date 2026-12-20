@@ -262,9 +262,10 @@ def _dcf(
     from concall_intel.ingestion.financials import fetch_xbrl_periods
 
     from equity_research.beta import fetch_prices, regression_beta
-    from equity_research.capital import cost_of_debt, tax_profile
+    from equity_research.capital import cost_of_debt, debt_rate_note, tax_profile
     from equity_research.dcf import (
         MATERIAL_DEBT_WEIGHT,
+        base_year_check,
         discounted_cash_flow,
         twelve_months,
         unit_sanity,
@@ -292,6 +293,16 @@ def _dcf(
         }
     base_fcff = cfo.value - capex.value
 
+    # Every annual FCFF in the filed history, for the base-year guard. A company
+    # whose free cash flow halved and then doubled gives a very different answer
+    # depending on which year is projected, and the model has no way to know it
+    # picked a trough.
+    fcff_history = [
+        p.cfo - p.capex
+        for p in sorted(periods, key=lambda x: x.period_end)
+        if p.cfo is not None and p.capex is not None and p.months_for("cfo") == 12
+    ]
+
     # Twelve-month revenue, for the unit guard. Built from the same periods the
     # cash-flow window came from, so a scaling error in one shows up against the
     # other rather than cancelling out.
@@ -303,6 +314,8 @@ def _dcf(
     cod = cost_of_debt(periods)
     tax = tax_profile(periods)
     debt_value = info.get("totalDebt") or 0.0
+    cod_note = debt_rate_note(cod, periods) if cod is not None else None
+
 
     # A debt-free company has no cost of debt to measure, and that is not a reason
     # to refuse the valuation: with no debt weight, WACC is simply the cost of
@@ -368,6 +381,9 @@ def _dcf(
         "unit_checks": unit_sanity(
             ttm_revenue, cfo.value, shares=info.get("sharesOutstanding")
         ),
+        "base_year_note": base_year_check(base_fcff, fcff_history),
+        "fcff_history": fcff_history,
+        "cost_of_debt_note": cod_note,
         "assumptions": {
             "risk_free_clean": assumptions.risk_free.clean,
             "erp": assumptions.erp,

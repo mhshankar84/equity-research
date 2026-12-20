@@ -44,6 +44,12 @@ MIN_MONTHS = 12
 #: block exactly the companies whose capital structure is simplest.
 MATERIAL_DEBT_WEIGHT = 0.05
 
+#: A base year this far from the multi-year average makes the per-share figure a
+#: statement about one year rather than about the business. At half or double the
+#: average, every rupee of the terminal value is being projected from a year that
+#: may be a peak or a trough.
+VOLATILE_BASE_RANGE = 0.5
+
 #: Terminal growth must not exceed the clean risk-free rate; see the module docstring.
 MAX_TERMINAL_YEARS = 10
 
@@ -373,5 +379,40 @@ def unit_sanity(
             )
 
     return notes
+
+
+def base_year_check(base_fcff: float, history: list[float]) -> str | None:
+    """Warn when the projected base year is not representative of the history.
+
+    A DCF grows one number for ten years and then capitalises it forever, so the
+    choice of base year decides most of the answer. On a company whose free cash
+    flow halves and then doubles, the same model returns wildly different values
+    from the same discount rate - SSWL swings from Rs 66 to Rs 212 per share
+    between its weak and its strong year - and the output carries no sign that it
+    did.
+
+    The check is about dispersion, not about the base's distance from the mean:
+    SSWL's base year sits at 91% of its two-year average, which looks harmless,
+    while one year is 137% of the mean and the other 54%. The same model returns
+    Rs 66 from one and Rs 212 from the other. A base close to the average is no
+    comfort when the years either side of it are far apart.
+    """
+    usable = [v for v in history if v is not None and v != 0]
+    if len(usable) < 2:
+        return None
+    average = sum(usable) / len(usable)
+    if average <= 0:
+        return (
+            "free cash flow changes sign across the reported years, so a single "
+            "base year is not representative"
+        )
+    spread = (max(usable) - min(usable)) / abs(average)
+    if spread > VOLATILE_BASE_RANGE:
+        return (
+            f"free cash flow ranged {min(usable):,.0f}-{max(usable):,.0f} over "
+            f"{len(usable)} years ({spread:.0%} of the average): the per-share "
+            "figure depends on which year is projected. Re-run on a mid-cycle base."
+        )
+    return None
 
 
