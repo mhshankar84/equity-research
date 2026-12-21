@@ -917,6 +917,44 @@ def test_grid_refuses_a_non_positive_cost_of_equity():
         lender_valuation_grid(roe=0.089, cost_of_equity=0.0)
 
 
+def test_lender_roe_is_derived_from_filed_accounts_when_not_supplied():
+    """The bank taxonomy now yields ROE, so no manual figure is needed.
+
+    Regression for the gap that forced ``roe=`` by hand: the industrial mapper
+    returned zero equity for every lender, and this tool had to refuse.
+    """
+    from equity_research.server import _resolve_lender_roe
+
+    roe, trajectory, basis = _resolve_lender_roe("HDFCBANK", None, None)
+    assert 0.05 < roe < 0.30, f"implausible bank ROE {roe}"
+    assert trajectory, "a derived ROE must come with its windows"
+    assert "filed" in basis and "XBRL" in basis
+    # Each window must carry its own profit and denominator, so the figure is
+    # auditable rather than a bare number.
+    for row in trajectory:
+        assert row["window_months"] in (6, 12, 3)
+        assert row["avg_equity"] > 0
+
+
+def test_supplied_roe_still_wins_and_is_recorded_as_supplied():
+    from equity_research.server import _resolve_lender_roe
+
+    roe, trajectory, basis = _resolve_lender_roe("HDFCBANK", 0.20, "analyst normalised")
+    assert roe == 0.20
+    assert trajectory == []
+    assert "analyst normalised" in basis
+
+
+def test_supplied_roe_without_source_is_refused():
+    import pytest
+
+    from equity_research.dcf import DCFError
+    from equity_research.server import _resolve_lender_roe
+
+    with pytest.raises(DCFError, match="roe_source is required"):
+        _resolve_lender_roe("HDFCBANK", 0.20, None)
+
+
 def test_cost_of_equity_is_never_substituted_for_wacc():
     """For a levered company WACC must sit below Ke, because debt is cheaper.
 

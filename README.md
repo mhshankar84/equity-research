@@ -382,13 +382,20 @@ g 6% implies a **21.1%** sustainable ROE against **8.90%** actual and 17.01%
 pre-merger — a 12.2pp gap, and the opposite of "peer-average P/B, therefore fairly
 valued". A P/B percentile is not a valuation conclusion.
 
-ROE is computed from filed accounts on average equity, preferring profit
-attributable to shareholders. **The XBRL mapper does not parse Indian bank filings
-today** (Schedule-based taxonomy; HDFCBANK and ICICIBANK return zero equity and
-zero PAT while total assets is populated), so the tool refuses rather than
-substituting a vendor ROE, and the caller supplies `roe=` with a mandatory
-`roe_source=`. Vendor and filed ROE diverged by 2.1pp for HDFC purely on
-minority-interest treatment, so the basis must be stated.
+ROE is computed from the filed bank taxonomy on average shareholders' equity, over
+half-year windows — no vendor `returnOnEquity` and no manual figure. Indian bank
+filings carry a balance sheet only in the September and March instances, so ROE is a
+half-yearly measure. This closes the gap that previously forced `roe=` to be
+supplied by hand: the industrial mapper returned zero equity for HDFCBANK and
+ICICIBANK because lenders file under a different taxonomy (`in-capmkt`), which is
+now mapped, with four accounting identities reconciled to the rupee. `roe=` with a
+mandatory `roe_source=` remains available to override, for a normalised or
+management-stated figure.
+
+The filed figures differ materially from the vendor's. HDFCBANK FY26 ROE is
+**13.83%** from the filings against **8.90%** implied by the vendor's equity, whose
+`Stockholders Equity` runs about 1.3x the filed shareholders' equity; leverage is
+flat at 8.4–8.6x, not a collapse. Do not mix the two bases in one report.
 
 **Consolidated is the default, standalone is available.** `cost_of_capital`, `dcf`
 and `statements_for` each take `basis="consolidated" | "standalone"`. A company

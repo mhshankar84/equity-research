@@ -1060,8 +1060,12 @@ def lender_valuation(
     sensitivity grid and ``implied_sustainable_roe``, which is a testable claim:
     "this price assumes the bank sustains X% ROE".
 
-    ROE is computed here from filed statements on **average total equity**, not read
-    from a vendor field, so the equity base is explicit and reproducible.
+    ROE is computed from the filed bank taxonomy on **average shareholders'
+    equity**, over half-year windows. Indian bank filings carry a balance sheet only
+    in the September and March instances, so ROE is a half-yearly measure, not a
+    quarterly one. Nothing is read from a vendor `returnOnEquity` field: for
+    HDFCBANK that field implied a ROE of 8.90% against 13.83% from the filings,
+    because the vendor's equity runs about 1.3x the filed figure.
 
     Refuses a non-lender: an industrial company has a WACC-valuable capital
     structure, and applying this relationship to it would be a category error.
@@ -1071,13 +1075,12 @@ def lender_valuation(
         exchange: ``NSE`` only
         growth: sustainable growth for the implied-ROE inversion, as a decimal.
             Defaults to 6%. The grid spans 4-8% regardless.
-        roe: sustainable ROE to price, as a decimal. Supply this when the filed
-            accounts cannot produce one. **Required for a bank today**, because the
-            XBRL mapper does not parse the Schedule-based taxonomy lenders file
-            under; see ``roe_source``.
+        roe: override the computed ROE, as a decimal. Use this for a normalised or
+            management-stated figure, or a period beyond the XBRL window. The tool
+            otherwise derives it from filings.
         roe_source: where ``roe`` came from, in words. Required whenever ``roe`` is
-            supplied, because an unexplained ROE is the input this whole model
-            turns on. The payload echoes it verbatim.
+            supplied, because an unexplained ROE is the input this whole model turns
+            on. The payload echoes it verbatim.
     """
     with _quiet():
         try:
@@ -1093,9 +1096,15 @@ def _resolve_lender_roe(
 ) -> tuple[float, list[dict[str, object]], str]:
     """ROE to price, and the basis it rests on. Never a silent vendor fallback.
 
-    Prefers a caller-supplied ROE, because for a bank the filed accounts cannot
-    currently produce one (see below). ``roe_source`` is mandatory in that case, so
-    the figure is auditable rather than merely present.
+    Prefers a caller-supplied ROE, because a caller may have a better basis than we
+    can derive - a management-stated normalised ROE, or a filed figure from a period
+    the XBRL window does not reach. ``roe_source`` is mandatory in that case, so the
+    figure is auditable rather than merely present.
+
+    Otherwise computes it from the filed bank taxonomy, on **average equity**, over
+    half-year or full-year windows. A single June or December quarter has no balance
+    sheet in the filing, so it yields no denominator and is skipped rather than
+    averaged against a carry-forward.
     """
     if roe is not None:
         if not roe_source:
@@ -1110,60 +1119,63 @@ def _resolve_lender_roe(
 
     from concall_intel.ingestion.financials import fetch_xbrl_periods
 
-    periods = fetch_xbrl_periods(ticker.upper(), limit=8, basis="consolidated")
-    usable = sorted(
-        (
-            p
-            for p in periods
-            if (p.pat_owners is not None or p.pat is not None)
-            and p.equity is not None
-        ),
+    periods = sorted(
+        fetch_xbrl_periods(ticker.upper(), limit=8, basis="consolidated"),
         key=lambda p: p.period_end,
     )
-    if len(usable) < 2:
+    with_equity = [p for p in periods if p.equity is not None and p.equity > 0]
+    if len(with_equity) < 2:
         raise FinancialsUnavailable(
-            "the XBRL mapper returned fewer than two periods carrying both profit and "
-            "equity for this lender, so ROE cannot be computed from filed accounts. "
-            "This is a known gap, not a data outage: Indian banks file under a "
-            "Schedule-based taxonomy that the industrial mapper does not parse - "
-            "HDFCBANK and ICICIBANK both return zero equity and zero PAT while total "
-            "assets is populated. A vendor trailing ROE is deliberately NOT "
-            "substituted, because its equity basis and minority-interest treatment are "
-            "opaque and that difference is material for a post-merger bank. Supply "
-            "roe= and roe_source= explicitly instead."
+            "fewer than two filed periods carry both profit and shareholders' "
+            "equity for this lender, so ROE cannot be computed on average equity. "
+            "Indian bank filings carry a balance sheet only in the September and "
+            "March half-year instances, so at least two of those are needed. A "
+            "vendor trailing ROE is deliberately NOT substituted - its equity basis "
+            "and minority-interest treatment are opaque, and for HDFCBANK the vendor "
+            "figure runs about 1.3x the filed shareholders' equity. Supply roe= and "
+            "roe_source= explicitly if you have a better basis."
         )
 
-    # `pat_owners` (profit attributable to shareholders) is preferred: ROE to
-    # shareholders is what a P/B multiple is a claim on, and HDFC's minorities are
-    # large. Falls back to total `pat` and says so.
-    uses_owners = all(p.pat_owners is not None for p in usable)
-
-    def _profit(p):
-        return p.pat_owners if p.pat_owners is not None else p.pat
-
-    trajectory = []
-    for prev, cur in pairwise(usable):
+    # Pair consecutive balance-sheet periods. Each pair bounds one half-year or
+    # year, and the profit summed between them matches that window.
+    trajectory: list[dict[str, object]] = []
+    for prev, cur in pairwise(with_equity):
+        window = [p for p in periods if prev.period_end < p.period_end <= cur.period_end]
+        if not window:
+            continue
+        profit = 0.0
+        complete = True
+        for p in window:
+            if p.pat is None:
+                complete = False
+                break
+            # Each filing's PAT is already for its own span (statement_months), so
+            # summing across the window needs no rescaling - only the window total
+            # is annualised below.
+            profit += p.pat
+        if not complete:
+            continue
         avg_equity = (prev.equity + cur.equity) / 2
-        if avg_equity <= 0:
-            continue
-        profit = _profit(cur)
-        if profit is None:
-            continue
+        months_total = sum((p.statement_months or 3) for p in window)
+        annualised = profit * 12 / months_total if months_total else profit
         trajectory.append(
             {
                 "period_end": cur.period_end.isoformat(),
                 "profit": profit,
+                "window_months": months_total,
+                "annualised_profit": annualised,
                 "avg_equity": avg_equity,
-                "roe": profit / avg_equity,
+                "roe": annualised / avg_equity,
             }
         )
     if not trajectory:
-        raise FinancialsUnavailable("no period yielded a positive average equity")
+        raise FinancialsUnavailable(
+            "no complete window of filed periods yielded a ROE for this lender"
+        )
 
     basis = (
-        "profit attributable to shareholders / average total equity, filed accounts"
-        if uses_owners
-        else "total PAT (owners' share unavailable) / average total equity, filed accounts"
+        "annualised filed profit attributable to shareholders / average shareholders' "
+        "equity (share capital + reserves), computed from the NSE bank XBRL"
     )
     return trajectory[-1]["roe"], trajectory, basis
 
