@@ -1040,6 +1040,248 @@ def _peer_comparison(ticker: str, peers: list[str], exchange: str) -> dict[str, 
 
 
 @mcp.tool()
+def lender_valuation(
+    ticker: str,
+    exchange: str = "NSE",
+    growth: float = 0.06,
+    roe: float | None = None,
+    roe_source: str | None = None,
+) -> dict[str, Any]:
+    """Residual-income relationship for a bank or NBFC, instead of an FCFF DCF.
+
+    A lender's debt is inventory, so enterprise value and WACC are meaningless and
+    ``dcf`` refuses it. This tool supplies the replacement: justified P/B against
+    sustainable ROE, at Ke = the CAPM cost of equity, plus the ROE the observed
+    price implies.
+
+    **It does not return a target price, deliberately.** Inverting the relationship
+    would give a single fair value resting on three unmeasured inputs (sustainable
+    ROE, g, Ke) - the exact failure the DCF path exists to prevent. It returns a
+    sensitivity grid and ``implied_sustainable_roe``, which is a testable claim:
+    "this price assumes the bank sustains X% ROE".
+
+    ROE is computed here from filed statements on **average total equity**, not read
+    from a vendor field, so the equity base is explicit and reproducible.
+
+    Refuses a non-lender: an industrial company has a WACC-valuable capital
+    structure, and applying this relationship to it would be a category error.
+
+    Args:
+        ticker: NSE symbol, e.g. ``HDFCBANK``
+        exchange: ``NSE`` only
+        growth: sustainable growth for the implied-ROE inversion, as a decimal.
+            Defaults to 6%. The grid spans 4-8% regardless.
+        roe: sustainable ROE to price, as a decimal. Supply this when the filed
+            accounts cannot produce one. **Required for a bank today**, because the
+            XBRL mapper does not parse the Schedule-based taxonomy lenders file
+            under; see ``roe_source``.
+        roe_source: where ``roe`` came from, in words. Required whenever ``roe`` is
+            supplied, because an unexplained ROE is the input this whole model
+            turns on. The payload echoes it verbatim.
+    """
+    with _quiet():
+        try:
+            return _lender_valuation(ticker, exchange, growth, roe, roe_source)
+        except (UnsupportedBusiness, DCFError, ValuationUnavailable,
+                FinancialsUnavailable, AssumptionsMissing) as exc:
+            return _refuse("lender_valuation", exc, expected=True)
+        except Exception as exc:  # noqa: BLE001 - a tool must not crash the stream
+            return _refuse("lender_valuation", exc)
+
+def _resolve_lender_roe(
+    ticker: str, roe: float | None, roe_source: str | None
+) -> tuple[float, list[dict[str, object]], str]:
+    """ROE to price, and the basis it rests on. Never a silent vendor fallback.
+
+    Prefers a caller-supplied ROE, because for a bank the filed accounts cannot
+    currently produce one (see below). ``roe_source`` is mandatory in that case, so
+    the figure is auditable rather than merely present.
+    """
+    if roe is not None:
+        if not roe_source:
+            raise DCFError(
+                "roe_source is required when roe is supplied: the ROE is the input "
+                "this model turns on, and an unexplained figure cannot be audited or "
+                "revised"
+            )
+        return roe, [], f"supplied by the caller - {roe_source}"
+
+    from itertools import pairwise
+
+    from concall_intel.ingestion.financials import fetch_xbrl_periods
+
+    periods = fetch_xbrl_periods(ticker.upper(), limit=8, basis="consolidated")
+    usable = sorted(
+        (
+            p
+            for p in periods
+            if (p.pat_owners is not None or p.pat is not None)
+            and p.equity is not None
+        ),
+        key=lambda p: p.period_end,
+    )
+    if len(usable) < 2:
+        raise FinancialsUnavailable(
+            "the XBRL mapper returned fewer than two periods carrying both profit and "
+            "equity for this lender, so ROE cannot be computed from filed accounts. "
+            "This is a known gap, not a data outage: Indian banks file under a "
+            "Schedule-based taxonomy that the industrial mapper does not parse - "
+            "HDFCBANK and ICICIBANK both return zero equity and zero PAT while total "
+            "assets is populated. A vendor trailing ROE is deliberately NOT "
+            "substituted, because its equity basis and minority-interest treatment are "
+            "opaque and that difference is material for a post-merger bank. Supply "
+            "roe= and roe_source= explicitly instead."
+        )
+
+    # `pat_owners` (profit attributable to shareholders) is preferred: ROE to
+    # shareholders is what a P/B multiple is a claim on, and HDFC's minorities are
+    # large. Falls back to total `pat` and says so.
+    uses_owners = all(p.pat_owners is not None for p in usable)
+
+    def _profit(p):
+        return p.pat_owners if p.pat_owners is not None else p.pat
+
+    trajectory = []
+    for prev, cur in pairwise(usable):
+        avg_equity = (prev.equity + cur.equity) / 2
+        if avg_equity <= 0:
+            continue
+        profit = _profit(cur)
+        if profit is None:
+            continue
+        trajectory.append(
+            {
+                "period_end": cur.period_end.isoformat(),
+                "profit": profit,
+                "avg_equity": avg_equity,
+                "roe": profit / avg_equity,
+            }
+        )
+    if not trajectory:
+        raise FinancialsUnavailable("no period yielded a positive average equity")
+
+    basis = (
+        "profit attributable to shareholders / average total equity, filed accounts"
+        if uses_owners
+        else "total PAT (owners' share unavailable) / average total equity, filed accounts"
+    )
+    return trajectory[-1]["roe"], trajectory, basis
+
+
+def _lender_valuation(
+    ticker: str,
+    exchange: str,
+    growth: float = 0.06,
+    roe: float | None = None,
+    roe_source: str | None = None,
+) -> dict[str, Any]:
+    import yfinance as yf
+
+    from equity_research.beta import fetch_prices, regression_beta
+    from equity_research.dcf import implied_sustainable_roe, lender_valuation_grid
+    from equity_research.india import india_capm, yahoo_symbol
+
+    symbol = yahoo_symbol(ticker, exchange=exchange)
+    info = yf.Ticker(symbol).info or {}
+
+    # Refuse a non-lender. check_business_type RAISES for a lender and returns None
+    # otherwise, so None here means the opposite of what this tool is for.
+    try:
+        check_business_type(info.get("sector"), info.get("industry"))
+    except UnsupportedBusiness:
+        pass  # a lender: exactly what this tool is for
+    else:
+        # check_business_type returns rather than raises for a non-financial.
+        raise UnsupportedBusiness(
+            f"{info.get('industry') or info.get('sector') or 'this company'} is not a "
+            "lender. A non-financial has a WACC-valuable capital structure and belongs "
+            "in `dcf`; the residual-income relationship would be a category error."
+        )
+
+    if roe is not None and not roe_source:
+        raise DCFError(
+            "roe_source is required when roe is supplied: the ROE is the input this "
+            "model turns on, and an unexplained figure cannot be audited or revised"
+        )
+
+    assumptions = load_assumptions()
+    stock, index = fetch_prices(symbol, frequency="W", years=5)
+    beta = regression_beta(stock, index, frequency="W", benchmark="^NSEI")
+    cost_of_equity = india_capm(
+        risk_free=assumptions.risk_free,
+        beta=beta.value,
+        equity_risk_premium=assumptions.erp,
+    )
+
+    latest_roe, trajectory, roe_basis = _resolve_lender_roe(ticker, roe, roe_source)
+    price_to_book = info.get("priceToBook")
+    price_to_book = info.get("priceToBook")
+
+    grid = lender_valuation_grid(
+        roe=latest_roe, cost_of_equity=cost_of_equity, price_to_book=price_to_book
+    )
+    if price_to_book is not None:
+        implied = implied_sustainable_roe(
+            price_to_book=price_to_book, growth=growth, cost_of_equity=cost_of_equity
+        )
+        grid["implied_sustainable_roe"] = implied
+        grid["implied_roe_at_growth"] = growth
+        grid["roe_gap_to_implied"] = implied - latest_roe
+
+    return {
+        "ok": True,
+        "ticker": ticker.upper(),
+        "symbol": symbol,
+        "business_type": "lender",
+        "fcff_not_applicable": (
+            "a bank's debt is inventory, so enterprise value and WACC are not "
+            "interpretable; use this relationship rather than `dcf`"
+        ),
+        "roe_trajectory": trajectory,
+        "latest_roe": latest_roe,
+        "roe_basis": roe_basis,
+        "cost_of_equity": cost_of_equity,
+        "beta": {
+            "value": beta.value,
+            "r_squared": beta.r_squared,
+            "observations": beta.observations,
+            "weak_fit": beta.is_weak,
+            "r_squared_is_not_validation": (
+                "a low r-squared means beta is imprecisely estimated; it is a "
+                "caution about the cost of equity, not a check on it"
+            ),
+        },
+        "valuation": grid,
+        "diagnostics_unavailable": [
+            "NIM", "CASA ratio", "credit cost", "slippage ratio",
+            "PPOP", "provision coverage", "CET1/CRAR",
+        ],
+        "diagnostics_note": (
+            "The ROE figure is only as diagnostic as the decomposition behind it. "
+            "Whether ROE fell from operating spreads, credit costs or asset mix "
+            "cannot be established from these filings, and each implies a different "
+            "forward path."
+        ),
+        "caveats": [
+            note
+            for note in (
+                (
+                    "ROE is trailing, not sustainable; the grid prices a sustainable "
+                    "figure that is not observable"
+                ),
+                (
+                    "a bank mid-integration is not in stable growth, so the grid "
+                    "bounds the answer rather than predicting it"
+                ),
+                "beta is weakly determined (low r-squared)" if beta.is_weak else None,
+            )
+            if note
+        ],
+    }
+
+
+
+
 def statements_for(
     ticker: str, exchange: str = "NSE", basis: str = "consolidated"
 ) -> dict[str, Any]:

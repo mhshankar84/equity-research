@@ -350,6 +350,7 @@ Five tools:
 | `dcf` | EV, equity, per-share, `terminal_share`, `upside` vs market, `market_cap_cr`, `dcf_equity_value_cr`, `wacc_status`, `value_per_share_envelope` across base years, mid-cycle warning |
 | `peer_comparison` | Multiples vs peer median, per-peer values, `as_of`, `earnings_direction`, `outside_peer_range` flag |
 | `statements_for` | Twelve-month window and shares, from the exchange XBRL |
+| `lender_valuation` | Banks and NBFCs: ROE trajectory, justified P/B grid, implied sustainable ROE. Refuses a non-lender |
 
 **A DCF without a defensible WACC is not a valuation.** `dcf` reports
 `wacc_status` as `calculated`, `estimated` or `unavailable`, and a *separate*
@@ -367,6 +368,27 @@ rate is carried at 0% and labelled `estimated`; below 0.5% it is still `estimate
 via an immaterial-debt approximation, and the materiality grade shows the effect is
 a few basis points. Cost of equity is never substituted for WACC: FCFF is
 discounted at WACC, and using Ke would overstate the value of a levered business.
+
+**A bank is refused by `dcf`, and `lender_valuation` is the replacement.** A lender's
+debt is inventory, so enterprise value and WACC are not interpretable. The
+replacement is the residual-income relationship `P/B = (ROE - g) / (Ke - g)`, at
+Ke = CAPM cost of equity, published as a **grid** plus `implied_sustainable_roe` —
+the ROE the observed price requires. It deliberately returns no target price:
+inverting the relation to a fair value would rest on three unmeasured inputs, which
+is the failure the FCFF path exists to prevent.
+
+The interpretable output is the inverted one. HDFC Bank at 2.21x book, Ke 12.8%,
+g 6% implies a **21.1%** sustainable ROE against **8.90%** actual and 17.01%
+pre-merger — a 12.2pp gap, and the opposite of "peer-average P/B, therefore fairly
+valued". A P/B percentile is not a valuation conclusion.
+
+ROE is computed from filed accounts on average equity, preferring profit
+attributable to shareholders. **The XBRL mapper does not parse Indian bank filings
+today** (Schedule-based taxonomy; HDFCBANK and ICICIBANK return zero equity and
+zero PAT while total assets is populated), so the tool refuses rather than
+substituting a vendor ROE, and the caller supplies `roe=` with a mandatory
+`roe_source=`. Vendor and filed ROE diverged by 2.1pp for HDFC purely on
+minority-interest treatment, so the basis must be stated.
 
 **Consolidated is the default, standalone is available.** `cost_of_capital`, `dcf`
 and `statements_for` each take `basis="consolidated" | "standalone"`. A company

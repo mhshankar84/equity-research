@@ -804,6 +804,119 @@ def test_payload_separates_the_two_concepts():
         )
 
 
+# -- lenders: residual income instead of an FCFF DCF ------------------------
+
+def test_justified_pb_matches_the_residual_income_relation():
+    """P/B = (ROE - g)/(Ke - g), spot-checked against hand arithmetic."""
+    from equity_research.dcf import justified_price_to_book
+
+    # (0.17 - 0.06) / (0.128 - 0.06) = 0.11 / 0.068 = 1.6176...
+    assert round(justified_price_to_book(0.17, 0.06, 0.128), 4) == 1.6176
+    # ROE == g is a zero-multiple: no excess return, no premium.
+    assert justified_price_to_book(0.06, 0.06, 0.128) == 0.0
+
+
+def test_justified_pb_refuses_a_degenerate_denominator():
+    """Ke at or below g makes the perpetuity infinite; refuse, do not divide."""
+    import pytest
+
+    from equity_research.dcf import DCFError, justified_price_to_book
+
+    with pytest.raises(DCFError, match="must exceed growth"):
+        justified_price_to_book(0.17, 0.06, 0.06)
+    with pytest.raises(DCFError, match="must exceed growth"):
+        justified_price_to_book(0.17, 0.06, 0.05)
+
+
+def test_justified_pb_refuses_a_shrinking_bank():
+    """ROE below g is outside the stable-growth domain, not a negative multiple."""
+    import pytest
+
+    from equity_research.dcf import DCFError, justified_price_to_book
+
+    with pytest.raises(DCFError, match="below growth"):
+        justified_price_to_book(0.04, 0.06, 0.128)
+
+
+def test_implied_roe_inverts_the_relation_exactly():
+    from equity_research.dcf import implied_sustainable_roe, justified_price_to_book
+
+    pb = justified_price_to_book(0.17, 0.06, 0.128)
+    back = implied_sustainable_roe(price_to_book=pb, growth=0.06, cost_of_equity=0.128)
+    assert round(back, 10) == 0.17
+
+
+def test_implied_roe_is_the_number_a_bank_report_should_quote():
+    """HDFC at 2.21x book, Ke 12.8%, g 6% implies a ~21% sustainable ROE.
+
+    This is the check that the previous analyse-first-invert-later error would fail:
+    the observed multiple requires an ROE ABOVE the bank's pre-merger peak, not an
+    average one.
+    """
+    from equity_research.dcf import implied_sustainable_roe
+
+    implied = implied_sustainable_roe(
+        price_to_book=2.21, growth=0.06, cost_of_equity=0.128
+    )
+    assert round(implied, 3) == 0.21
+    assert implied > 0.1701, "must exceed HDFC's FY23 pre-merger ROE"
+
+
+def test_implied_roe_falls_as_growth_rises():
+    """A price can be justified by less return if more of it is growth."""
+    from equity_research.dcf import implied_sustainable_roe
+
+    required = [
+        implied_sustainable_roe(price_to_book=2.21, growth=g, cost_of_equity=0.128)
+        for g in (0.05, 0.06, 0.07)
+    ]
+    assert required == sorted(required, reverse=True)
+
+
+def test_implied_roe_refuses_degenerate_inputs():
+    import pytest
+
+    from equity_research.dcf import DCFError, implied_sustainable_roe
+
+    with pytest.raises(DCFError, match="must exceed growth"):
+        implied_sustainable_roe(price_to_book=2.21, growth=0.13, cost_of_equity=0.128)
+    with pytest.raises(DCFError, match="must be positive"):
+        implied_sustainable_roe(price_to_book=0.0, growth=0.06, cost_of_equity=0.128)
+
+
+def test_grid_is_a_surface_not_a_target_price():
+    """The grid must report a range and carry an explicit 'not a target' caveat."""
+    from equity_research.dcf import lender_valuation_grid
+
+    grid = lender_valuation_grid(roe=0.089, cost_of_equity=0.128, price_to_book=2.21)
+    assert len(grid["grid"]) == 5
+    assert "not_a_target_price" in grid
+    assert "not a valuation" in grid["not_a_target_price"]
+    # The grid must span materially different multiples, or it is not a sensitivity.
+    values = [
+        v for row in grid["grid"] for v in row["justified_pb"].values() if v is not None
+    ]
+    assert max(values) > 2 * min(values)
+
+
+def test_grid_marks_out_of_domain_cells_null_not_negative():
+    """An ROE below g is null, never a negative or absurd multiple."""
+    from equity_research.dcf import lender_valuation_grid
+
+    grid = lender_valuation_grid(roe=0.03, cost_of_equity=0.128)
+    low_growth_row = grid["grid"][0]  # g = 4%
+    assert low_growth_row["justified_pb"]["3.00%"] is None
+
+
+def test_grid_refuses_a_non_positive_cost_of_equity():
+    import pytest
+
+    from equity_research.dcf import DCFError, lender_valuation_grid
+
+    with pytest.raises(DCFError, match="must be positive"):
+        lender_valuation_grid(roe=0.089, cost_of_equity=0.0)
+
+
 def test_cost_of_equity_is_never_substituted_for_wacc():
     """For a levered company WACC must sit below Ke, because debt is cheaper.
 

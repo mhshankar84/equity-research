@@ -549,6 +549,143 @@ def classify_wacc_materiality(
     )
 
 
+# -- lenders: residual income, not FCFF -------------------------------------
+#
+# A bank cannot be valued on FCFF: its debt is inventory, so enterprise value and
+# WACC both lose their meaning. What replaces them is the residual-income
+# relationship, which states the same economics through equity:
+#
+#     P/B = (ROE - g) / (Ke - g)
+#
+# It is the stable-growth special case of a residual income model, and it is
+# deliberately published as a GRID rather than inverted to a fair value. Inverting
+# it would produce a single number resting on three unmeasured inputs (sustainable
+# ROE, g, Ke), which is exactly the failure this module exists to prevent.
+
+#: Growth rates the grid spans. Not forecasts: a bank's g is bounded by
+#: ROE x (1 - payout), so a constant g alongside a constant ROE is a modelling
+#: device, and the grid is a sensitivity surface rather than five scenarios.
+DEFAULT_GROWTH_GRID = (0.04, 0.05, 0.06, 0.07, 0.08)
+
+#: The g used when the market's implied ROE is quoted. Mid-grid, and named in the
+#: payload so a reader can see which column the figure came from.
+DEFAULT_IMPLIED_GROWTH = 0.06
+
+#: Below this the spread between ROE and g is too thin for the formula to be stable.
+MIN_ROE_GROWTH_SPREAD = 0.001
+
+
+def justified_price_to_book(roe: float, growth: float, cost_of_equity: float) -> float:
+    """P/B consistent with a sustainable ROE, for a lender.
+
+    Raises :class:`DCFError` rather than returning a negative or explosive multiple:
+    an ROE below g means the bank is shrinking, which the stable-growth formula
+    cannot represent, and a Ke at or below g makes the denominator non-positive.
+    """
+    if cost_of_equity <= growth:
+        raise DCFError(
+            f"cost of equity {cost_of_equity!r} must exceed growth {growth!r}; "
+            "otherwise the perpetuity has no finite value"
+        )
+    if roe - growth < -MIN_ROE_GROWTH_SPREAD:
+        raise DCFError(
+            f"sustainable ROE {roe!r} is below growth {growth!r}: the bank would be "
+            "shrinking its book, which this stable-growth form cannot represent"
+        )
+    return (roe - growth) / (cost_of_equity - growth)
+
+
+def implied_sustainable_roe(
+    *, price_to_book: float, growth: float, cost_of_equity: float
+) -> float:
+    """The ROE a bank must sustain forever to justify its observed P/B.
+
+    This is the question an investor actually has: not "what is it worth" but
+    "what return does this price assume, and is that credible against what the bank
+    earns?" Inverting P/B = (ROE-g)/(Ke-g) gives ROE = P/B x (Ke-g) + g.
+    """
+    if cost_of_equity <= growth:
+        raise DCFError(
+            f"cost of equity {cost_of_equity!r} must exceed growth {growth!r}"
+        )
+    if price_to_book <= 0:
+        raise DCFError(f"price-to-book {price_to_book!r} must be positive")
+    return price_to_book * (cost_of_equity - growth) + growth
+
+
+def lender_valuation_grid(
+    *,
+    roe: float,
+    cost_of_equity: float,
+    growth_rates: tuple[float, ...] = DEFAULT_GROWTH_GRID,
+    price_to_book: float | None = None,
+) -> dict[str, object]:
+    """Justified P/B across a ROE and growth grid, plus what the price implies.
+
+    Returned as data with every input named, so a report can show the surface and a
+    reader can see how far the answer moves. A single fair value is deliberately not
+    produced: ``implied_sustainable_roe`` is the interpretable output, because it
+    turns the model into a testable claim about the bank's returns rather than a
+    price target resting on three guesses.
+    """
+    if cost_of_equity <= 0:
+        raise DCFError(f"cost of equity {cost_of_equity!r} must be positive")
+
+    rows: list[dict[str, object]] = []
+    for growth in growth_rates:
+        cells: dict[str, float | None] = {}
+        for scenario_roe in (roe, 0.11, 0.14, 0.17, 0.20, 0.22):
+            key = f"{scenario_roe:.2%}"
+            try:
+                cells[key] = justified_price_to_book(
+                    scenario_roe, growth, cost_of_equity
+                )
+            except DCFError:
+                # Below the formula's domain. Reported as null, not as a number
+                # that happens to be negative or enormous.
+                cells[key] = None
+        rows.append({"growth": growth, "justified_pb": cells})
+
+    implied = None
+    if price_to_book is not None:
+        implied = implied_sustainable_roe(
+            price_to_book=price_to_book,
+            growth=DEFAULT_IMPLIED_GROWTH,
+            cost_of_equity=cost_of_equity,
+        )
+
+    return {
+        "basis": "residual income, stable growth: P/B = (ROE - g) / (Ke - g)",
+        "actual_roe": roe,
+        "cost_of_equity": cost_of_equity,
+        "price_to_book": price_to_book,
+        "grid": rows,
+        "implied_roe_at_growth": DEFAULT_IMPLIED_GROWTH if implied is not None else None,
+        "implied_sustainable_roe": implied,
+        "roe_gap_to_implied": None if implied is None else implied - roe,
+        "not_a_target_price": (
+            "This is a relationship, not a valuation. It returns a justified P/B for "
+            "a GIVEN sustainable ROE, and it does not establish what that ROE will be. "
+            "Do not invert it to a fair value without evidence for ROE, g and Ke."
+        ),
+        "limits": [
+            "stable growth: a bank mid-integration or mid-recovery is not in steady state",
+            (
+                "constant g with constant ROE is self-inconsistent; g is bounded by "
+                "ROE x (1 - payout), so read the grid as a sensitivity surface"
+            ),
+            (
+                "ROE here is SUSTAINABLE, not trailing; the trailing figure is an "
+                "input, not the answer"
+            ),
+            (
+                "book value is accounting, not economic - a smaller limitation for a "
+                "lender than for an industrial, but not zero"
+            ),
+        ],
+    }
+
+
 def check_terminal_growth(terminal_growth: float, risk_free: float) -> None:
     """Refuse a perpetual growth rate the currency cannot support.
 
