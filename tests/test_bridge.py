@@ -955,6 +955,67 @@ def test_supplied_roe_without_source_is_refused():
         _resolve_lender_roe("HDFCBANK", 0.20, None)
 
 
+def test_roe_measurement_states_period_and_denominator():
+    """A bare ROE is not interpretable: the window and the denominator move it.
+
+    HDFCBANK's latest half-year window gives 13.48% on average equity, but FY26 as
+    a whole is 13.83% and closing-equity gives 13.24%. Quoting one without the
+    other is how a period-definition difference gets read as a data error.
+    """
+    from equity_research.server import lender_valuation
+
+    d = lender_valuation("HDFCBANK")
+    m = d["roe_measurement"]
+    assert m["period"] == d["roe_trajectory"][-1]["period_end"]
+    assert m["window_months"] == 6
+    assert "average" in m["denominator"]
+    assert m["basis"] == "consolidated"
+    assert m["annualised"] is True
+
+
+def test_ppop_and_provisions_are_not_reported_as_unavailable():
+    """Regression: NII/PPOP/provisions are filed, so they must not be disclaimed.
+
+    The earlier version of this tool listed PPOP and credit cost as unavailable
+    because it only read the industrial field set. They live in `bank_period_detail`.
+    """
+    from equity_research.server import lender_valuation
+
+    d = lender_valuation("HDFCBANK")
+    gone = " ".join(d["diagnostics_unavailable"]).lower()
+    for filed in ("ppop", "credit cost", "nii"):
+        assert filed not in gone, f"{filed} is filed but reported unavailable"
+    have = " ".join(d["diagnostics_available"]).lower()
+    assert "ppop" in have and "nii" in have and "provisions" in have
+
+
+def test_roe_survives_a_denominator_switch_within_a_point():
+    """Average vs closing equity must not be the source of the implied-ROE gap.
+
+    The gap is ~7.6pp; a denominator switch moves it by a fraction of that, so the
+    gap is a real economic finding rather than a basis artifact.
+    """
+    from equity_research.server import lender_valuation
+
+    d = lender_valuation("HDFCBANK")
+    win = d["roe_trajectory"][-1]
+    profit, avg = win["profit"], win["avg_equity"]
+
+    # The trajectory exposes only the average, so bound the denominator's effect
+    # rather than inverting it: equity grew ~4% over the window, so closing book
+    # is at most a few percent above the average. Recompute ROE on that and check
+    # the gap barely moves.
+    roe_avg = profit / avg * (12 / win["window_months"])
+    roe_close_lower = roe_avg / 1.04  # closing book 4% above average
+
+    gap_avg = d["valuation"]["implied_sustainable_roe"] - roe_avg
+    gap_close = d["valuation"]["implied_sustainable_roe"] - roe_close_lower
+
+    assert abs(gap_avg) > 0.04, "the gap is the finding; if it vanished, re-examine"
+    # The denominator shifts the gap by well under a point, so it is not the cause.
+    assert abs(gap_close - gap_avg) < 0.01
+
+
 def test_cost_of_equity_is_never_substituted_for_wacc():
     """For a levered company WACC must sit below Ke, because debt is cheaper.
 

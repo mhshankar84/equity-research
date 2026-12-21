@@ -1227,7 +1227,6 @@ def _lender_valuation(
 
     latest_roe, trajectory, roe_basis = _resolve_lender_roe(ticker, roe, roe_source)
     price_to_book = info.get("priceToBook")
-    price_to_book = info.get("priceToBook")
 
     grid = lender_valuation_grid(
         roe=latest_roe, cost_of_equity=cost_of_equity, price_to_book=price_to_book
@@ -1252,6 +1251,25 @@ def _lender_valuation(
         "roe_trajectory": trajectory,
         "latest_roe": latest_roe,
         "roe_basis": roe_basis,
+        "roe_measurement": {
+            "period": (
+                trajectory[-1]["period_end"] if trajectory else "caller-supplied"
+            ),
+            "window_months": trajectory[-1]["window_months"] if trajectory else None,
+            "denominator": (
+                "average shareholders' equity (mean of the two bracketing filed "
+                "balance-sheet instants)"
+                if trajectory
+                else "as stated in roe_source"
+            ),
+            "basis": "consolidated",
+            "annualised": True,
+            "why_it_matters": (
+                "ROE differs by period window and denominator basis; a figure "
+                "quoted without these is not comparable to another. The latest "
+                "window and the latest full fiscal year are not the same number."
+            ),
+        },
         "cost_of_equity": cost_of_equity,
         "beta": {
             "value": beta.value,
@@ -1265,14 +1283,29 @@ def _lender_valuation(
         },
         "valuation": grid,
         "diagnostics_unavailable": [
-            "NIM", "CASA ratio", "credit cost", "slippage ratio",
-            "PPOP", "provision coverage", "CET1/CRAR",
+            "CASA ratio", "slippage ratio", "provision coverage", "CET1/CRAR",
+            "cost of deposits", "GNPA/NNPA as ratios",
         ],
+        "diagnostics_available": [
+            "NII (interest earned - expended)",
+            "PPOP (OperatingProfitBeforeProvisionAndContingencies)",
+            "provisions / credit cost",
+            "operating expenses",
+            "net interest margin on average TOTAL assets (a lower bound)",
+            "deposits, advances, borrowings",
+        ],
+        "bank_period_detail": (
+            "the per-quarter NII/PPOP/provisions/identity payload is "
+            "`bank_period_detail` in the ingestion layer, not this tool. Reading "
+            "only `fetch_xbrl_periods` misses it, because those figures have no "
+            "industrial field to live in - which is why an earlier version of the "
+            "HDFC note reported them as unavailable when they were filed all along."
+        ),
         "diagnostics_note": (
-            "The ROE figure is only as diagnostic as the decomposition behind it. "
             "Whether ROE fell from operating spreads, credit costs or asset mix "
-            "cannot be established from these filings, and each implies a different "
-            "forward path."
+            "needs the NII/PPOP/provisions decomposition, which `bank_period_detail` "
+            "makes possible; ROE alone cannot distinguish them and each implies a "
+            "different forward path."
         ),
         "caveats": [
             note

@@ -378,9 +378,28 @@ inverting the relation to a fair value would rest on three unmeasured inputs, wh
 is the failure the FCFF path exists to prevent.
 
 The interpretable output is the inverted one. HDFC Bank at 2.21x book, Ke 12.8%,
-g 6% implies a **21.1%** sustainable ROE against **8.90%** actual and 17.01%
-pre-merger — a 12.2pp gap, and the opposite of "peer-average P/B, therefore fairly
-valued". A P/B percentile is not a valuation conclusion.
+g 6% implies a **21.1%** sustainable ROE against **13.83%** filed for FY26 and
+17.01% pre-merger — a **7.3pp** gap, and the opposite of "peer-average P/B, therefore
+fairly valued". A P/B percentile is not a valuation conclusion.
+
+An earlier version of this section said 8.90% actual and a 12.2pp gap. That figure
+came from the vendor's equity, not the filings; the correction is the single most
+important one in this adapter's history and is recorded here so it is not
+reintroduced from an old copy of the README.
+
+The payload states how the ROE was measured, because a bare ROE is not comparable:
+
+| Field | Meaning |
+|---|---|
+| `latest_roe` | the ROE of the most recent **window** (typically the latest half-year) |
+| `roe_trajectory` | each window's `profit`, `avg_equity`, `roe`, `window_months`, `period_end` |
+| `roe_basis` | prose: what was divided by what |
+| `roe_measurement` | `period`, `window_months`, `denominator`, `basis`, `annualised` |
+
+`latest_roe` is the latest **window**, not the latest fiscal year, and the two are
+different numbers. For HDFCBANK the latest window is FY27 H1 at **13.48%** while FY26
+as a whole is **13.83%**. Both are right; a report must state which it prices, or a
+reader will read a period-definition difference as a data error.
 
 ROE is computed from the filed bank taxonomy on average shareholders' equity, over
 half-year windows — no vendor `returnOnEquity` and no manual figure. Indian bank
@@ -396,6 +415,23 @@ The filed figures differ materially from the vendor's. HDFCBANK FY26 ROE is
 **13.83%** from the filings against **8.90%** implied by the vendor's equity, whose
 `Stockholders Equity` runs about 1.3x the filed shareholders' equity; leverage is
 flat at 8.4–8.6x, not a collapse. Do not mix the two bases in one report.
+
+**NII, PPOP and provisions are filed, but behind a second accessor.**
+`fetch_xbrl_periods` returns `FinancialPeriod`, which has the industrial schema and
+therefore no field for a bank's PPOP, NII or provisions — those figures have no
+industrial analogue to live in, and the mapper refuses to smuggle them into
+`ebit`/`finance_cost` where the names would mislead. They are returned by
+**`bank_period_detail`** instead, alongside the accounting-identity reconciliation.
+Reading only `fetch_xbrl_periods` therefore *looks* like the data is absent. It is
+not: this is how an earlier version of the HDFC note came to report PPOP, NII and
+credit cost as unavailable when they were filed all along. That was an analytical
+coverage failure caused by the extraction path, not a data-quality problem — worth
+remembering before concluding any figure is not disclosed.
+
+A skipped identity is `ok: False, skipped: True`, never `ok: True`. The June and
+December instances carry no balance sheet, so two of the four identities cannot be
+checked there; reporting those as passes would be the silent-success failure this
+module exists to prevent.
 
 **Consolidated is the default, standalone is available.** `cost_of_capital`, `dcf`
 and `statements_for` each take `basis="consolidated" | "standalone"`. A company
